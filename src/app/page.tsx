@@ -22,11 +22,11 @@ import {
 } from 'lucide-react';
 
 export default function HomePage() {
-  const [user, setUser] = useState<User null |>(null);
+  const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
 
   const [groups, setGroups] = useState<Group[]>([]);
-  const [selectedGroup, setSelectedGroup] = useState<Group null |>(null);
+  const [selectedGroup, setSelectedGroup] = useState<Group | null>(null);
   const [members, setMembers] = useState<GroupMember[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
 
@@ -209,7 +209,7 @@ export default function HomePage() {
     );
   }
 
-  if (!user) return <AuthView/>;
+  if (!user) return <AuthView />;
 
   const { balancesByCurrency, settlements, totalsByCurrency } = calculateBalancesAndSettlements(
     members,
@@ -238,7 +238,7 @@ export default function HomePage() {
               className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 transition"
               title="Cerrar sesión"
             >
-              <LogOut className="w-4 h-4"/>
+              <LogOut className="w-4 h-4" />
             </button>
           </div>
         </div>
@@ -255,7 +255,7 @@ export default function HomePage() {
                 onClick={() => setShowNewGroup(!showNewGroup)}
                 className="px-3 py-1.5 rounded-xl bg-lime-300 text-slate-950 text-xs font-bold flex items-center gap-1 hover:bg-lime-200 transition"
               >
-                <Plus className="w-3.5 h-3.5"/>
+                <Plus className="w-3.5 h-3.5" />
                 Nuevo
               </button>
             </div>
@@ -357,7 +357,7 @@ export default function HomePage() {
         <section className="lg:col-span-8 space-y-6">
           {!selectedGroup ? (
             <div className="p-12 rounded-3xl bg-white/[0.02] border border-white/10 text-center space-y-3">
-              <Sparkles className="w-10 h-10 text-lime-300 mx-auto"/>
+              <Sparkles className="w-10 h-10 text-lime-300 mx-auto" />
               <h3 className="text-lg font-bold">Armá tu primer grupo</h3>
               <p className="text-sm text-slate-400 max-w-md mx-auto">
                 Creá un grupo para tus vacaciones, el asado del finde o la cena de hoy y sumá amigos
@@ -380,9 +380,9 @@ export default function HomePage() {
                     >
                       {selectedGroup.invite_code}
                       {copiedCode ? (
-                        <Check className="w-3 h-3 text-emerald-400"/>
+                        <Check className="w-3 h-3 text-emerald-400" />
                       ) : (
-                        <Copy className="w-3 h-3"/>
+                        <Copy className="w-3 h-3" />
                       )}
                     </button>
                   </div>
@@ -392,7 +392,7 @@ export default function HomePage() {
                   onClick={() => setShowExpenseModal(true)}
                   className="px-5 py-3.5 rounded-2xl bg-lime-300 hover:bg-lime-200 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 shadow-[0_0_30px_rgba(190,242,100,0.25)] transition"
                 >
-                  <Plus className="w-4 h-4 stroke-[2.5]"/>
+                  <Plus className="w-4 h-4 stroke-[2.5]" />
                   Cargar gasto
                 </button>
               </div>
@@ -400,7 +400,7 @@ export default function HomePage() {
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="p-5 rounded-3xl bg-white/[0.03] border border-white/10 space-y-3">
                   <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-400">
-                    <Wallet className="w-4 h-4 text-lime-300"/>
+                    <Wallet className="w-4 h-4 text-lime-300" />
                     Total gastado en el grupo
                   </div>
                   {activeCurrencies.length === 0 ? (
@@ -420,7 +420,7 @@ export default function HomePage() {
 
                 <div className="p-5 rounded-3xl bg-emerald-500/[0.05] border border-emerald-400/20 space-y-3">
                   <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-emerald-300">
-                    <ArrowRightLeft className="w-4 h-4"/>
+                    <ArrowRightLeft className="w-4 h-4" />
                     Cómo saldar las cuentas
                   </div>
                   {settlements.length === 0 ? (
@@ -452,7 +452,7 @@ export default function HomePage() {
               <div className="p-5 rounded-3xl bg-white/[0.03] border border-white/10 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-400">
-                    <Users className="w-4 h-4 text-lime-300"/>
+                    <Users className="w-4 h-4 text-lime-300" />
                     Participantes ({members.length})
                   </div>
 
@@ -468,7 +468,7 @@ export default function HomePage() {
                       type="submit"
                       className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-lime-300 flex items-center gap-1 transition"
                     >
-                      <UserPlus className="w-3.5 h-3.5"/>
+                      <UserPlus className="w-3.5 h-3.5" />
                       Sumar
                     </button>
                   </form>
@@ -518,7 +518,7 @@ export default function HomePage() {
 
               <div className="p-5 rounded-3xl bg-white/[0.03] border border-white/10 space-y-3">
                 <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-400">
-                  <Receipt className="w-4 h-4 text-lime-300"/>
+                  <Receipt className="w-4 h-4 text-lime-300" />
                   Movimientos ({expenses.length})
                 </div>
 
@@ -558,7 +558,7 @@ export default function HomePage() {
                               className="p-1.5 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 transition"
                               title="Eliminar gasto"
                             >
-                              <Trash2 className="w-4 h-4"/>
+                              <Trash2 className="w-4 h-4" />
                             </button>
                           </div>
                         </div>
@@ -573,7 +573,11 @@ export default function HomePage() {
       </main>
 
       {showExpenseModal && selectedGroup && (
-        <AddExpenseModal defaultCurrency="{selectedGroup.default_currency}" groupId="{selectedGroup.id}" members="{members}" onClose="{()"> setShowExpenseModal(false)}
+        <AddExpenseModal
+          groupId={selectedGroup.id}
+          defaultCurrency={selectedGroup.default_currency}
+          members={members}
+          onClose={() => setShowExpenseModal(false)}
           onSuccess={() => loadGroupDetails(selectedGroup.id)}
         />
       )}
