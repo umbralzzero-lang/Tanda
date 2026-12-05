@@ -13,7 +13,7 @@ const jetbrains = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: 'VeloPay — Gastos compartidos sin fricción',
+  title: 'Tanda — Gastos compartidos sin fricción',
   description: 'Dividí gastos de viajes, asados y salidas al instante.',
 };
 
