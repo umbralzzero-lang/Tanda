@@ -204,7 +204,7 @@ export default function HomePage() {
   if (authLoading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#07090E] text-lime-300 font-mono text-sm">
-        Cargando VeloPay...
+        Cargando Tanda...
       </div>
     );
   }
@@ -228,7 +228,7 @@ export default function HomePage() {
             <div className="w-9 h-9 rounded-xl bg-lime-300 text-slate-950 flex items-center justify-center font-black text-lg">
               V
             </div>
-            <span className="font-bold text-lg tracking-tight">VeloPay</span>
+            <span className="font-bold text-lg tracking-tight">Tanda</span>
           </div>
 
           <div className="flex items-center gap-3">
