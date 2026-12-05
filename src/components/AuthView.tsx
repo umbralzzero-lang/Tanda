@@ -54,7 +54,7 @@ export default function AuthView() {
       <div className="w-full max-w-md bg-white/[0.03] border border-white/10 backdrop-blur-2xl rounded-3xl p-8 shadow-2xl relative z-10">
         <div className="flex items-center gap-2.5 mb-6">
           <div className="w-10 h-10 rounded-2xl bg-lime-300 text-slate-950 flex items-center justify-center font-black text-xl shadow-[0_0_25px_rgba(190,242,100,0.4)]">
-            V
+            T
           </div>
           <div>
             <span className="text-xl font-bold tracking-tight text-white">Tanda</span>
