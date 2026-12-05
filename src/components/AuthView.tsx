@@ -57,7 +57,7 @@ export default function AuthView() {
             V
           </div>
           <div>
-            <span className="text-xl font-bold tracking-tight text-white">VeloPay</span>
+            <span className="text-xl font-bold tracking-tight text-white">Tanda</span>
             <span className="ml-2 text-[10px] uppercase tracking-widest px-2 py-0.5 rounded-full bg-lime-300/15 text-lime-300 border border-lime-300/30">
               2027
             </span>
