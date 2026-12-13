@@ -1,9 +1,11 @@
 import { Currency, Expense, GroupMember, Settlement } from '@/types';
 
+export const CURRENCIES: Currency[] = ['UYU', 'USD', 'ARS', 'EUR'];
+
 export const CURRENCY_SYMBOLS: Record<Currency, string> = {
   UYU: '$',
   USD: 'US$',
-  ARS: 'ARS$',
+  ARS: 'AR$',
   EUR: '€',
 };
 
@@ -14,90 +16,106 @@ export function formatMoney(amount: number, currency: Currency): string {
   })}`;
 }
 
-export function calculateBalancesAndSettlements(
-  members: GroupMember[],
-  expenses: Expense[]
-): {
+const REMOVED_MEMBER: Omit<GroupMember, 'id'> = {
+  group_id: '',
+  user_id: null,
+  display_name: 'Miembro eliminado',
+  email: null,
+  is_guest: true,
+};
+
+export interface GroupAccounts {
   balancesByCurrency: Record<Currency, Record<string, number>>;
   settlements: Settlement[];
   totalsByCurrency: Record<Currency, number>;
-} {
-  const currencies: Currency[] = ['UYU', 'USD', 'ARS', 'EUR'];
-  const balancesByCurrency: Record<Currency, Record<string, number>> = {
+}
+
+/**
+ * Calcula saldos netos por moneda y las transferencias mínimas (greedy).
+ * Los saldos se calculan en centavos enteros para evitar errores de coma flotante.
+ * Los pagos o splits de miembros que ya no existen NO se descartan: se
+ * contabilizan igual y se muestran como "Miembro eliminado".
+ */
+export function calculateBalancesAndSettlements(
+  members: GroupMember[],
+  expenses: Expense[]
+): GroupAccounts {
+  const balancesByCurrency = {} as Record<Currency, Record<string, number>>;
+  const totalsByCurrency = {} as Record<Currency, number>;
+  const totalCents: Record<Currency, number> = { UYU: 0, USD: 0, ARS: 0, EUR: 0 };
+  const memberMap = new Map(members.map((m) => [m.id, m]));
+
+  CURRENCIES.forEach((curr) => {
+    balancesByCurrency[curr] = {};
+    members.forEach((m) => (balancesByCurrency[curr][m.id] = 0));
+    totalsByCurrency[curr] = 0;
+  });
+
+  const ensure = (curr: Currency, memberId: string) => {
+    if (balancesByCurrency[curr][memberId] === undefined) balancesByCurrency[curr][memberId] = 0;
+  };
+
+  // Trabajamos en centavos enteros.
+  const cents = (n: number) => Math.round(Number(n) * 100);
+  const netCents: Record<Currency, Record<string, number>> = {
     UYU: {},
     USD: {},
     ARS: {},
     EUR: {},
   };
-  const totalsByCurrency: Record<Currency, number> = {
-    UYU: 0,
-    USD: 0,
-    ARS: 0,
-    EUR: 0,
-  };
-
-  currencies.forEach((curr) => {
-    members.forEach((m) => {
-      balancesByCurrency[curr][m.id] = 0;
-    });
-  });
 
   expenses.forEach((exp) => {
     const curr = exp.currency;
-    totalsByCurrency[curr] = (totalsByCurrency[curr] || 0) + Number(exp.amount);
-
-    if (balancesByCurrency[curr][exp.paid_by_member_id] !== undefined) {
-      balancesByCurrency[curr][exp.paid_by_member_id] += Number(exp.amount);
-    }
+    totalCents[curr] += cents(exp.amount);
+    netCents[curr][exp.paid_by_member_id] =
+      (netCents[curr][exp.paid_by_member_id] || 0) + cents(exp.amount);
 
     exp.expense_splits?.forEach((split) => {
-      if (balancesByCurrency[curr][split.member_id] !== undefined) {
-        balancesByCurrency[curr][split.member_id] -= Number(split.amount_owed);
-      }
+      netCents[curr][split.member_id] =
+        (netCents[curr][split.member_id] || 0) - cents(split.amount_owed);
+    });
+  });
+
+  CURRENCIES.forEach((curr) => {
+    totalsByCurrency[curr] = totalCents[curr] / 100;
+    Object.entries(netCents[curr]).forEach(([memberId, c]) => {
+      ensure(curr, memberId);
+      balancesByCurrency[curr][memberId] = c / 100;
     });
   });
 
   const settlements: Settlement[] = [];
-  const memberMap = new Map(members.map((m) => [m.id, m]));
 
-  currencies.forEach((curr) => {
-    const debtors: { id: string; amount: number }[] = [];
-    const creditors: { id: string; amount: number }[] = [];
+  CURRENCIES.forEach((curr) => {
+    const debtors: { id: string; cents: number }[] = [];
+    const creditors: { id: string; cents: number }[] = [];
 
-    Object.entries(balancesByCurrency[curr]).forEach(([memberId, net]) => {
-      const rounded = Math.round(net * 100) / 100;
-      if (rounded < -0.01) debtors.push({ id: memberId, amount: Math.abs(rounded) });
-      if (rounded > 0.01) creditors.push({ id: memberId, amount: rounded });
+    Object.entries(netCents[curr]).forEach(([memberId, c]) => {
+      if (c < 0) debtors.push({ id: memberId, cents: -c });
+      if (c > 0) creditors.push({ id: memberId, cents: c });
     });
 
-    debtors.sort((a, b) => b.amount - a.amount);
-    creditors.sort((a, b) => b.amount - a.amount);
+    debtors.sort((a, b) => b.cents - a.cents);
+    creditors.sort((a, b) => b.cents - a.cents);
 
     let i = 0;
     let j = 0;
-
     while (i < debtors.length && j < creditors.length) {
       const debtor = debtors[i];
       const creditor = creditors[j];
-      const settledAmount = Math.min(debtor.amount, creditor.amount);
+      const moved = Math.min(debtor.cents, creditor.cents);
 
-      const fromMember = memberMap.get(debtor.id);
-      const toMember = memberMap.get(creditor.id);
+      const from = memberMap.get(debtor.id) ?? { ...REMOVED_MEMBER, id: debtor.id, group_id: '' };
+      const to = memberMap.get(creditor.id) ?? { ...REMOVED_MEMBER, id: creditor.id, group_id: '' };
 
-      if (fromMember && toMember && settledAmount > 0.01) {
-        settlements.push({
-          from: fromMember,
-          to: toMember,
-          amount: Math.round(settledAmount * 100) / 100,
-          currency: curr,
-        });
+      if (moved > 0) {
+        settlements.push({ from, to, amount: moved / 100, currency: curr });
       }
 
-      debtor.amount -= settledAmount;
-      creditor.amount -= settledAmount;
-
-      if (debtor.amount < 0.01) i++;
-      if (creditor.amount < 0.01) j++;
+      debtor.cents -= moved;
+      creditor.cents -= moved;
+      if (debtor.cents === 0) i++;
+      if (creditor.cents === 0) j++;
     }
   });
 
