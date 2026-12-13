@@ -9,11 +9,19 @@ import GroupsSidebar from '@/components/GroupsSidebar';
 import MembersPanel from '@/components/MembersPanel';
 import ExpenseList from '@/components/ExpenseList';
 import FundPanel from '@/components/FundPanel';
+import PaymentsPanel, { PaymentPrefill } from '@/components/PaymentsPanel';
+import RecurringPanel from '@/components/RecurringPanel';
+import ActivityFeed from '@/components/ActivityFeed';
 import { GroupHeader, GroupSummary } from '@/components/GroupSummary';
 import { useUserGroups } from '@/hooks/useUserGroups';
 import { useGroupDetails } from '@/hooks/useGroupDetails';
-import { CURRENCIES, calculateBalancesAndSettlements } from '@/lib/settlement';
-import { Currency, Expense, FundContribution, GroupMember } from '@/types';
+import {
+  CURRENCIES,
+  calculateBalancesAndSettlements,
+  calculatePairwiseDebts,
+  spendingBreakdown,
+} from '@/lib/settlement';
+import { Currency, Expense, FundContribution, GroupMember, Payment, RecurringExpense, Settlement } from '@/types';
 import { LogOut, Sparkles, X } from 'lucide-react';
 
 export default function HomePage() {
@@ -22,12 +30,20 @@ export default function HomePage() {
   const [showExpenseModal, setShowExpenseModal] = useState(false);
   const [copied, setCopied] = useState(false);
   const [flash, setFlash] = useState<string | null>(null);
+  const [prefill, setPrefill] = useState<PaymentPrefill | null>(null);
+  const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
 
   const { groups, selectedGroup, setSelectedId, reload: reloadGroups, error: groupsError } =
     useUserGroups(user);
-  const { members, expenses, contributions, error: detailsError, reload: reloadDetails } = useGroupDetails(
-    selectedGroup?.id ?? null
-  );
+  const {
+    members,
+    expenses,
+    contributions,
+    payments,
+    recurring,
+    error: detailsError,
+    reload: reloadDetails,
+  } = useGroupDetails(selectedGroup?.id ?? null);
 
   const showError = useCallback((msg: string) => setFlash(msg), []);
 
@@ -48,11 +64,27 @@ export default function HomePage() {
     return () => clearTimeout(t);
   }, [flash]);
 
-  // Los saldos solo se recalculan cuando cambian miembros o gastos.
+  // Al abrir un grupo, genera los gastos recurrentes que ya vencieron.
+  useEffect(() => {
+    const groupId = selectedGroup?.id;
+    if (!groupId) return;
+    supabase.rpc('procesar_recurrentes', { p_group_id: groupId }).then(({ data, error }) => {
+      if (error) return showError(error.message);
+      if (typeof data === 'number' && data > 0) reloadDetails();
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedGroup?.id]);
+
+  // Los saldos solo se recalculan cuando cambian miembros, gastos, aportes o pagos.
   const accounts = useMemo(
-    () => calculateBalancesAndSettlements(members, expenses, contributions),
-    [members, expenses, contributions]
+    () => calculateBalancesAndSettlements(members, expenses, contributions, payments),
+    [members, expenses, contributions, payments]
   );
+  const pairwise = useMemo(
+    () => calculatePairwiseDebts(members, expenses, contributions, payments),
+    [members, expenses, contributions, payments]
+  );
+  const breakdown = useMemo(() => spendingBreakdown(expenses, members), [expenses, members]);
   const fundCurrencies = useMemo(
     () => CURRENCIES.filter((c) => accounts.fundByCurrency[c].contributed > 0),
     [accounts.fundByCurrency]
@@ -61,6 +93,10 @@ export default function HomePage() {
     () => CURRENCIES.filter((c) => accounts.totalsByCurrency[c] > 0),
     [accounts.totalsByCurrency]
   );
+
+  const currentMember = members.find((m) => m.user_id === user?.id);
+  const authorName =
+    currentMember?.display_name || user?.user_metadata?.full_name || user?.email?.split('@')[0] || 'Yo';
 
   const handleCreateGroup = async (name: string, emoji: string, currency: Currency) => {
     if (!user) return;
@@ -111,22 +147,29 @@ export default function HomePage() {
   };
 
   const handleRemoveGuest = async (member: GroupMember) => {
-    // La base borra en cascada gastos y splits que dependan del miembro.
+    // La base borra en cascada los movimientos que dependen del miembro.
     // Para no perder datos, no permitimos quitarlo si tiene movimientos.
     const [
       { count: paidCount, error: e1 },
       { count: splitCount, error: e2 },
       { count: fundCount, error: e3 },
+      { count: paymentCount, error: e4 },
+      { count: recurringCount, error: e5 },
     ] = await Promise.all([
       supabase.from('expenses').select('id', { count: 'exact', head: true }).eq('paid_by_member_id', member.id),
       supabase.from('expense_splits').select('id', { count: 'exact', head: true }).eq('member_id', member.id),
       supabase.from('fund_contributions').select('id', { count: 'exact', head: true }).eq('member_id', member.id),
+      supabase
+        .from('payments')
+        .select('id', { count: 'exact', head: true })
+        .or(`from_member_id.eq.${member.id},to_member_id.eq.${member.id}`),
+      supabase.from('recurring_expenses').select('id', { count: 'exact', head: true }).eq('paid_by_member_id', member.id),
     ]);
-    const checkError = e1 || e2 || e3;
+    const checkError = e1 || e2 || e3 || e4 || e5;
     if (checkError) return showError(checkError.message ?? 'Error al verificar movimientos');
-    if ((paidCount ?? 0) > 0 || (splitCount ?? 0) > 0 || (fundCount ?? 0) > 0) {
+    if ((paidCount ?? 0) + (splitCount ?? 0) + (fundCount ?? 0) + (paymentCount ?? 0) + (recurringCount ?? 0) > 0) {
       return showError(
-        `No se puede quitar a ${member.display_name} porque tiene gastos o aportes al fondo cargados. Borralos antes.`
+        `No se puede quitar a ${member.display_name} porque tiene movimientos cargados. Borralos antes.`
       );
     }
     if (!window.confirm(`¿Quitar a ${member.display_name} del grupo?`)) return;
@@ -150,6 +193,39 @@ export default function HomePage() {
   const handleRemoveContribution = async (c: FundContribution) => {
     if (!window.confirm('¿Quitar este aporte del fondo? Cambian los saldos del grupo.')) return;
     const { error } = await supabase.from('fund_contributions').delete().eq('id', c.id);
+    if (error) return showError(error.message);
+    await reloadDetails();
+  };
+
+  const handleAddPayment = async (p: Omit<Payment, 'id' | 'group_id' | 'created_at' | 'paid_at'>) => {
+    if (!selectedGroup) return;
+    const { error } = await supabase.from('payments').insert({ ...p, group_id: selectedGroup.id });
+    if (error) throw new Error(error.message);
+    setPrefill(null);
+    await reloadDetails();
+  };
+
+  const handleRemovePayment = async (p: Payment) => {
+    if (!window.confirm('¿Quitar este pago? Vuelven a cambiar los saldos.')) return;
+    const { error } = await supabase.from('payments').delete().eq('id', p.id);
+    if (error) return showError(error.message);
+    await reloadDetails();
+  };
+
+  const handleSettle = (s: Settlement) => {
+    setPrefill({ from: s.from.id, to: s.to.id, amount: s.amount, currency: s.currency });
+    document.getElementById('pagos')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
+
+  const handleToggleRecurring = async (r: RecurringExpense) => {
+    const { error } = await supabase.from('recurring_expenses').update({ active: !r.active }).eq('id', r.id);
+    if (error) return showError(error.message);
+    await reloadDetails();
+  };
+
+  const handleRemoveRecurring = async (r: RecurringExpense) => {
+    if (!window.confirm(`¿Dejar de repetir "${r.title}"? Los gastos ya cargados se mantienen.`)) return;
+    const { error } = await supabase.from('recurring_expenses').delete().eq('id', r.id);
     if (error) return showError(error.message);
     await reloadDetails();
   };
@@ -244,7 +320,21 @@ export default function HomePage() {
                 totalsByCurrency={accounts.totalsByCurrency}
                 activeCurrencies={activeCurrencies}
                 settlements={accounts.settlements}
+                pairwise={pairwise}
+                byCategory={breakdown.byCategory}
+                perMember={breakdown.perMember}
+                onSettle={handleSettle}
               />
+              <div id="pagos">
+                <PaymentsPanel
+                  members={members}
+                  payments={payments}
+                  defaultCurrency={selectedGroup.default_currency}
+                  prefill={prefill}
+                  onAdd={handleAddPayment}
+                  onRemove={handleRemovePayment}
+                />
+              </div>
               <FundPanel
                 members={members}
                 contributions={contributions}
@@ -260,19 +350,38 @@ export default function HomePage() {
                 onAddGuest={handleAddGuest}
                 onRemoveGuest={handleRemoveGuest}
               />
-              <ExpenseList expenses={expenses} members={members} onDelete={handleDeleteExpense} />
+              <RecurringPanel
+                members={members}
+                recurring={recurring}
+                onToggle={handleToggleRecurring}
+                onRemove={handleRemoveRecurring}
+              />
+              <ExpenseList
+                groupName={selectedGroup.name}
+                expenses={expenses}
+                members={members}
+                currentUserId={user.id}
+                authorName={authorName}
+                onDelete={handleDeleteExpense}
+                onEdit={(e) => setEditingExpense(e)}
+              />
+              <ActivityFeed groupId={selectedGroup.id} />
             </>
           )}
         </section>
       </main>
 
-      {showExpenseModal && selectedGroup && (
+      {(showExpenseModal || editingExpense) && selectedGroup && (
         <AddExpenseModal
           groupId={selectedGroup.id}
           defaultCurrency={selectedGroup.default_currency}
           members={members}
           fundCurrencies={fundCurrencies}
-          onClose={() => setShowExpenseModal(false)}
+          expense={editingExpense}
+          onClose={() => {
+            setShowExpenseModal(false);
+            setEditingExpense(null);
+          }}
           onSuccess={() => reloadDetails()}
         />
       )}

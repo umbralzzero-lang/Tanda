@@ -2,36 +2,74 @@
 
 import { useState, useEffect } from 'react';
 import { supabase } from '@/lib/supabase';
-import { splitEqually, splitByPercentage } from '@/lib/split';
-import { Currency, GroupMember, SplitType } from '@/types';
+import { splitEqually, splitByPercentage, splitByShares } from '@/lib/split';
+import { CATEGORIES } from '@/lib/categories';
+import { Currency, Expense, GroupMember, RecurrenceFrequency, SplitType } from '@/types';
 import { CURRENCY_SYMBOLS } from '@/lib/settlement';
-import { X, Check, Percent, DollarSign, Users, Loader2 } from 'lucide-react';
+import { X, Check, Percent, DollarSign, Users, Layers, Loader2, Repeat } from 'lucide-react';
 
 interface Props {
   groupId: string;
   defaultCurrency: Currency;
   members: GroupMember[];
   fundCurrencies: Currency[];
+  /** Si viene, el formulario edita este gasto en lugar de crear uno nuevo. */
+  expense?: Expense | null;
   onClose: () => void;
   onSuccess: () => void;
 }
+
+/** Valores iniciales del formulario a partir de un gasto existente. */
+function initialCustomValues(expense: Expense): Record<string, string> {
+  const out: Record<string, string> = {};
+  (expense.expense_splits ?? []).forEach((s) => {
+    if (expense.split_type === 'percentage') out[s.member_id] = String(s.percentage ?? '');
+    else if (expense.split_type === 'shares') out[s.member_id] = String(s.shares ?? '');
+    else if (expense.split_type === 'exact') out[s.member_id] = String(s.amount_owed);
+  });
+  return out;
+}
+
+/** Fecha de la próxima ejecución según la frecuencia, en formato YYYY-MM-DD. */
+function nextRunDate(frequency: RecurrenceFrequency): string {
+  const d = new Date();
+  if (frequency === 'semanal') d.setDate(d.getDate() + 7);
+  else d.setMonth(d.getMonth() + 1);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+const SPLIT_OPTIONS: { value: SplitType; label: string; icon: typeof Users }[] = [
+  { value: 'equal', label: 'Iguales', icon: Users },
+  { value: 'exact', label: 'Exactos', icon: DollarSign },
+  { value: 'percentage', label: 'Porcentaje', icon: Percent },
+  { value: 'shares', label: 'Partes', icon: Layers },
+];
 
 export default function AddExpenseModal({
   groupId,
   defaultCurrency,
   members,
   fundCurrencies,
+  expense,
   onClose,
   onSuccess,
 }: Props) {
-  const [fromFund, setFromFund] = useState(false);
-  const [title, setTitle] = useState('');
-  const [amount, setAmount] = useState('');
-  const [currency, setCurrency] = useState<Currency>(defaultCurrency);
-  const [paidBy, setPaidBy] = useState<string>(members[0]?.id || '');
-  const [splitType, setSplitType] = useState<SplitType>('equal');
-  const [selectedMembers, setSelectedMembers] = useState<string[]>(members.map((m) => m.id));
-  const [customValues, setCustomValues] = useState<Record<string, string>>({});
+  const editing = Boolean(expense);
+  const [fromFund, setFromFund] = useState(expense?.paid_from_fund ?? false);
+  const [title, setTitle] = useState(expense?.title ?? '');
+  const [amount, setAmount] = useState(expense ? String(expense.amount) : '');
+  const [currency, setCurrency] = useState<Currency>(expense?.currency ?? defaultCurrency);
+  const [category, setCategory] = useState(expense?.category ?? 'general');
+  const [paidBy, setPaidBy] = useState<string>(expense?.paid_by_member_id ?? (members[0]?.id || ''));
+  const [splitType, setSplitType] = useState<SplitType>(expense?.split_type ?? 'equal');
+  const [selectedMembers, setSelectedMembers] = useState<string[]>(
+    expense ? (expense.expense_splits ?? []).map((s) => s.member_id) : members.map((m) => m.id)
+  );
+  const [customValues, setCustomValues] = useState<Record<string, string>>(
+    expense ? initialCustomValues(expense) : {}
+  );
+  const [repeat, setRepeat] = useState<'' | RecurrenceFrequency>('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -55,18 +93,25 @@ export default function AddExpenseModal({
       setError('Completá descripción, monto válido y quién pagó.');
       return;
     }
-
-    if (fromFund && !fundCurrencies.includes(currency)) {
-      setError(`No hay aportes al fondo común en ${currency}. Registrá un aporte primero.`);
-      return;
-    }
-
     if (!Number.isFinite(numericAmount)) {
       setError('El monto no es válido.');
       return;
     }
+    if (fromFund && !fundCurrencies.includes(currency)) {
+      setError(`No hay aportes al fondo común en ${currency}. Registrá un aporte primero.`);
+      return;
+    }
+    if (repeat && fromFund) {
+      setError('Un gasto recurrente tiene que tener un pagador. Desmarcá "Pagado desde el fondo común".');
+      return;
+    }
 
-    let splitsPayload: { member_id: string; amount_owed: number; percentage?: number | null }[] = [];
+    let splitsPayload: {
+      member_id: string;
+      amount_owed: number;
+      percentage?: number | null;
+      shares?: number | null;
+    }[] = [];
 
     if (splitType === 'equal') {
       if (selectedMembers.length === 0) {
@@ -93,7 +138,7 @@ export default function AddExpenseModal({
         member_id: e.member_id,
         amount_owed: Math.round(e.value * 100) / 100,
       }));
-    } else {
+    } else if (splitType === 'percentage') {
       const entries = members
         .map((m) => ({ member_id: m.id, percentage: parseFloat(customValues[m.id] || '0') || 0 }))
         .filter((e) => e.percentage > 0);
@@ -105,10 +150,39 @@ export default function AddExpenseModal({
         return;
       }
       splitsPayload = splitByPercentage(numericAmount, entries);
+    } else {
+      // Partes: cada persona con partes > 0 paga proporcional a sus partes.
+      const entries = members
+        .map((m) => ({ member_id: m.id, shares: parseFloat(customValues[m.id] || '0') || 0 }))
+        .filter((e) => e.shares > 0);
+      if (entries.length === 0) {
+        setError('Asigná al menos una parte a alguien.');
+        return;
+      }
+      splitsPayload = splitByShares(numericAmount, entries);
     }
 
     setLoading(true);
     try {
+      if (expense) {
+        // Editar: actualiza el gasto y reemplaza sus partes en una sola transacción.
+        const { error: updateError } = await supabase.rpc('update_expense_with_splits', {
+          p_expense_id: expense.id,
+          p_title: title.trim(),
+          p_amount: numericAmount,
+          p_currency: currency,
+          p_paid_by_member_id: fromFund ? null : paidBy,
+          p_split_type: splitType,
+          p_splits: splitsPayload,
+          p_paid_from_fund: fromFund,
+          p_category: category,
+        });
+        if (updateError) throw updateError;
+        onSuccess();
+        onClose();
+        return;
+      }
+
       // Una sola llamada: el gasto y sus splits se guardan en una transacción.
       const { error: rpcError } = await supabase.rpc('create_expense_with_splits', {
         p_group_id: groupId,
@@ -119,9 +193,26 @@ export default function AddExpenseModal({
         p_split_type: splitType,
         p_splits: splitsPayload,
         p_paid_from_fund: fromFund,
+        p_category: category,
       });
-
       if (rpcError) throw rpcError;
+
+      // Si es recurrente, se guarda la plantilla para las próximas fechas.
+      if (repeat) {
+        const { error: recError } = await supabase.from('recurring_expenses').insert({
+          group_id: groupId,
+          title: title.trim(),
+          amount: numericAmount,
+          currency,
+          paid_by_member_id: paidBy,
+          category,
+          split_type: splitType,
+          splits: splitsPayload,
+          frequency: repeat,
+          next_run: nextRunDate(repeat),
+        });
+        if (recError) throw recError;
+      }
 
       onSuccess();
       onClose();
@@ -136,7 +227,7 @@ export default function AddExpenseModal({
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
       <div className="w-full max-w-lg bg-[#0E121B] border border-white/10 rounded-3xl p-6 shadow-2xl max-h-[90vh] overflow-y-auto">
         <div className="flex items-center justify-between mb-5">
-          <h2 className="text-lg font-bold text-white">Nuevo gasto</h2>
+          <h2 className="text-lg font-bold text-white">{editing ? 'Editar gasto' : 'Nuevo gasto'}</h2>
           <button
             onClick={onClose}
             className="p-2 rounded-full bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white transition"
@@ -186,6 +277,35 @@ export default function AddExpenseModal({
             </div>
           </div>
 
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs text-slate-400 mb-1.5">Categoría</label>
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                className="w-full px-3 py-3 rounded-2xl bg-[#161B26] border border-white/10 text-white text-sm focus:outline-none focus:border-lime-300"
+              >
+                {CATEGORIES.map((c) => (
+                  <option key={c.value} value={c.value}>{c.label}</option>
+                ))}
+              </select>
+            </div>
+            {!editing && (
+              <div>
+                <label className="block text-xs text-slate-400 mb-1.5">Repetir</label>
+                <select
+                  value={repeat}
+                  onChange={(e) => setRepeat(e.target.value as '' | RecurrenceFrequency)}
+                  className="w-full px-3 py-3 rounded-2xl bg-[#161B26] border border-white/10 text-white text-sm focus:outline-none focus:border-lime-300"
+                >
+                  <option value="">No se repite</option>
+                  <option value="semanal">Cada semana</option>
+                  <option value="mensual">Cada mes</option>
+                </select>
+              </div>
+            )}
+          </div>
+
           <div>
             <label className="flex items-center gap-2 text-xs text-amber-300 mb-2 cursor-pointer">
               <input
@@ -213,43 +333,20 @@ export default function AddExpenseModal({
 
           <div>
             <label className="block text-xs text-slate-400 mb-1.5">Cómo se divide</label>
-            <div className="grid grid-cols-3 gap-2 p-1 rounded-2xl bg-white/[0.03] border border-white/10">
-              <button
-                type="button"
-                onClick={() => setSplitType('equal')}
-                className={`py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
-                  splitType === 'equal'
-                    ? 'bg-lime-300 text-slate-950'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                <Users className="w-3.5 h-3.5" />
-                Iguales
-              </button>
-              <button
-                type="button"
-                onClick={() => setSplitType('exact')}
-                className={`py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
-                  splitType === 'exact'
-                    ? 'bg-lime-300 text-slate-950'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                <DollarSign className="w-3.5 h-3.5" />
-                Exactos
-              </button>
-              <button
-                type="button"
-                onClick={() => setSplitType('percentage')}
-                className={`py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
-                  splitType === 'percentage'
-                    ? 'bg-lime-300 text-slate-950'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                <Percent className="w-3.5 h-3.5" />
-                Porcentaje
-              </button>
+            <div className="grid grid-cols-4 gap-1.5 p-1 rounded-2xl bg-white/[0.03] border border-white/10">
+              {SPLIT_OPTIONS.map(({ value, label, icon: Icon }) => (
+                <button
+                  key={value}
+                  type="button"
+                  onClick={() => setSplitType(value)}
+                  className={`py-2 px-2 rounded-xl text-[11px] font-semibold flex items-center justify-center gap-1 transition ${
+                    splitType === value ? 'bg-lime-300 text-slate-950' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  {label}
+                </button>
+              ))}
             </div>
           </div>
 
@@ -296,7 +393,7 @@ export default function AddExpenseModal({
                     <div className="flex items-center gap-1.5">
                       <input
                         type="number"
-                        step="0.01"
+                        step={splitType === 'shares' ? '1' : '0.01'}
                         placeholder="0"
                         value={customValues[m.id] || ''}
                         onChange={(e) =>
@@ -305,7 +402,7 @@ export default function AddExpenseModal({
                         className="w-24 px-2.5 py-1.5 rounded-xl bg-black/40 border border-white/10 text-right font-mono text-xs text-white focus:outline-none focus:border-lime-300"
                       />
                       <span className="text-xs text-slate-400 font-mono">
-                        {splitType === 'percentage' ? '%' : CURRENCY_SYMBOLS[currency]}
+                        {splitType === 'percentage' ? '%' : splitType === 'shares' ? 'partes' : CURRENCY_SYMBOLS[currency]}
                       </span>
                     </div>
                   )}
@@ -325,7 +422,14 @@ export default function AddExpenseModal({
             disabled={loading}
             className="w-full py-3.5 rounded-2xl bg-lime-300 hover:bg-lime-200 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 transition"
           >
-            {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Guardar gasto'}
+            {loading ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <>
+                {repeat && <Repeat className="w-4 h-4" />}
+                {editing ? 'Guardar cambios' : 'Guardar gasto'}
+              </>
+            )}
           </button>
         </form>
       </div>
