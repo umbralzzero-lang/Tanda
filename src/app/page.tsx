@@ -31,6 +31,7 @@ export default function HomePage() {
   const [copied, setCopied] = useState(false);
   const [flash, setFlash] = useState<string | null>(null);
   const [prefill, setPrefill] = useState<PaymentPrefill | null>(null);
+  const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
 
   const { groups, selectedGroup, setSelectedId, reload: reloadGroups, error: groupsError } =
     useUserGroups(user);
@@ -362,6 +363,7 @@ export default function HomePage() {
                 currentUserId={user.id}
                 authorName={authorName}
                 onDelete={handleDeleteExpense}
+                onEdit={(e) => setEditingExpense(e)}
               />
               <ActivityFeed groupId={selectedGroup.id} />
             </>
@@ -369,13 +371,17 @@ export default function HomePage() {
         </section>
       </main>
 
-      {showExpenseModal && selectedGroup && (
+      {(showExpenseModal || editingExpense) && selectedGroup && (
         <AddExpenseModal
           groupId={selectedGroup.id}
           defaultCurrency={selectedGroup.default_currency}
           members={members}
           fundCurrencies={fundCurrencies}
-          onClose={() => setShowExpenseModal(false)}
+          expense={editingExpense}
+          onClose={() => {
+            setShowExpenseModal(false);
+            setEditingExpense(null);
+          }}
           onSuccess={() => reloadDetails()}
         />
       )}

@@ -7,7 +7,7 @@ import { CATEGORIES, categoryLabel } from '@/lib/categories';
 import { EMPTY_FILTERS, ExpenseFilters, filterExpenses, isFiltering } from '@/lib/filters';
 import { buildExpensesCsv } from '@/lib/csv';
 import ExpenseComments from '@/components/ExpenseComments';
-import { Download, MessageSquare, Receipt, Repeat, Search, Trash2 } from 'lucide-react';
+import { Download, MessageSquare, Pencil, Receipt, Repeat, Search, Trash2 } from 'lucide-react';
 
 const SPLIT_LABELS = {
   equal: 'Partes iguales',
@@ -23,9 +23,18 @@ interface Props {
   currentUserId: string;
   authorName: string;
   onDelete: (expense: Expense) => Promise<void>;
+  onEdit: (expense: Expense) => void;
 }
 
-export default function ExpenseList({ groupName, expenses, members, currentUserId, authorName, onDelete }: Props) {
+export default function ExpenseList({
+  groupName,
+  expenses,
+  members,
+  currentUserId,
+  authorName,
+  onDelete,
+  onEdit,
+}: Props) {
   const [filters, setFilters] = useState<ExpenseFilters>(EMPTY_FILTERS);
   const [openComments, setOpenComments] = useState<string | null>(null);
   const memberMap = new Map(members.map((m) => [m.id, m]));
@@ -159,6 +168,13 @@ export default function ExpenseList({ groupName, expenses, members, currentUserI
                     <span className="font-mono font-bold text-sm text-lime-300 mr-1">
                       {formatMoney(Number(exp.amount), exp.currency)}
                     </span>
+                    <button
+                      onClick={() => onEdit(exp)}
+                      className="p-1.5 rounded-lg text-slate-500 hover:text-white hover:bg-white/5 transition"
+                      title="Editar gasto"
+                    >
+                      <Pencil className="w-4 h-4" />
+                    </button>
                     <button
                       onClick={() => setOpenComments(commentsOpen ? null : exp.id)}
                       className={`p-1.5 rounded-lg transition ${

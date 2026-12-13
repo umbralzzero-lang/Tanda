@@ -150,6 +150,19 @@ declare
   v_accion text;
   v_detalle text;
 begin
+  -- Un UPDATE que solo toca recurring_id (p. ej. al borrar la plantilla) no es una edición.
+  if tg_table_name = 'expenses' and tg_op = 'UPDATE' then
+    if (
+      new.title, new.amount, new.currency, new.category, new.paid_by_member_id,
+      new.split_type, new.paid_from_fund, new.expense_date
+    ) is not distinct from (
+      old.title, old.amount, old.currency, old.category, old.paid_by_member_id,
+      old.split_type, old.paid_from_fund, old.expense_date
+    ) then
+      return null;
+    end if;
+  end if;
+
   v_group := case when tg_op = 'DELETE' then old.group_id else new.group_id end;
 
   -- Si el grupo se está borrando, sus filas caen en cascada: no registramos nada.
@@ -166,6 +179,9 @@ begin
   if tg_table_name = 'expenses' then
     if tg_op = 'INSERT' then
       v_accion := 'gasto_creado';
+      v_detalle := new.title || ' (' || new.currency || ' ' || new.amount::text || ')';
+    elsif tg_op = 'UPDATE' then
+      v_accion := 'gasto_editado';
       v_detalle := new.title || ' (' || new.currency || ' ' || new.amount::text || ')';
     else
       v_accion := 'gasto_eliminado';
@@ -215,7 +231,7 @@ end;
 $$;
 
 create trigger actividad_gastos
-  after insert or delete on public.expenses
+  after insert or update or delete on public.expenses
   for each row execute function public.registrar_actividad();
 
 create trigger actividad_pagos
@@ -366,6 +382,86 @@ $$;
 
 grant execute on function public.procesar_recurrentes(uuid) to authenticated;
 
--- 8. Realtime para pagos y actividad (fund_contributions ya está en la publicación).
+-- 8. Edición de gastos: actualiza el gasto y reemplaza sus partes en una sola transacción.
+create or replace function public.update_expense_with_splits(
+  p_expense_id uuid,
+  p_title text,
+  p_amount numeric,
+  p_currency text,
+  p_paid_by_member_id uuid,
+  p_split_type text,
+  p_splits jsonb,
+  p_paid_from_fund boolean default false,
+  p_category text default 'general'
+)
+returns void
+language plpgsql
+security invoker
+set search_path = public
+as $$
+declare
+  v_group uuid;
+  v_sum numeric := 0;
+  s jsonb;
+begin
+  select group_id into v_group from public.expenses where id = p_expense_id;
+  if v_group is null then
+    raise exception 'El gasto no existe o no tenés acceso';
+  end if;
+
+  if p_amount is null or p_amount <= 0 then
+    raise exception 'El monto debe ser mayor a cero';
+  end if;
+
+  if jsonb_array_length(p_splits) = 0 then
+    raise exception 'Tiene que haber al menos un participante';
+  end if;
+
+  if p_paid_from_fund then
+    if p_paid_by_member_id is not null then
+      raise exception 'Un gasto pagado desde el fondo no tiene pagador individual';
+    end if;
+    if not exists (
+      select 1 from public.fund_contributions
+      where group_id = v_group and currency = p_currency
+    ) then
+      raise exception 'No hay aportes al fondo en %', p_currency;
+    end if;
+  end if;
+
+  for s in select * from jsonb_array_elements(p_splits) loop
+    v_sum := v_sum + (s->>'amount_owed')::numeric;
+  end loop;
+
+  if abs(v_sum - p_amount) > 0.01 then
+    raise exception 'La suma de los montos (%) no coincide con el total (%)', v_sum, p_amount;
+  end if;
+
+  update public.expenses set
+    title = p_title,
+    amount = p_amount,
+    currency = p_currency,
+    paid_by_member_id = p_paid_by_member_id,
+    split_type = p_split_type,
+    paid_from_fund = p_paid_from_fund,
+    category = coalesce(nullif(p_category, ''), 'general')
+  where id = p_expense_id;
+
+  delete from public.expense_splits where expense_id = p_expense_id;
+
+  insert into public.expense_splits (expense_id, member_id, amount_owed, percentage, shares)
+  select p_expense_id,
+         (x->>'member_id')::uuid,
+         (x->>'amount_owed')::numeric,
+         nullif(x->>'percentage', '')::numeric,
+         nullif(x->>'shares', '')::numeric
+  from jsonb_array_elements(p_splits) as x;
+end;
+$$;
+
+grant execute on function public.update_expense_with_splits(uuid, text, numeric, text, uuid, text, jsonb, boolean, text)
+  to authenticated;
+
+-- 9. Realtime para pagos y actividad (fund_contributions ya está en la publicación).
 alter publication supabase_realtime add table public.payments;
 alter publication supabase_realtime add table public.activity_log;

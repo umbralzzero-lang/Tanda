@@ -7,6 +7,7 @@ import { History } from 'lucide-react';
 
 const ACTION_LABELS: Record<string, string> = {
   gasto_creado: 'cargó un gasto',
+  gasto_editado: 'editó un gasto',
   gasto_eliminado: 'eliminó un gasto',
   pago_registrado: 'registró un pago',
   pago_eliminado: 'eliminó un pago',

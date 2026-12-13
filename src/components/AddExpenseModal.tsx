@@ -4,7 +4,7 @@ import { useState, useEffect } from 'react';
 import { supabase } from '@/lib/supabase';
 import { splitEqually, splitByPercentage, splitByShares } from '@/lib/split';
 import { CATEGORIES } from '@/lib/categories';
-import { Currency, GroupMember, RecurrenceFrequency, SplitType } from '@/types';
+import { Currency, Expense, GroupMember, RecurrenceFrequency, SplitType } from '@/types';
 import { CURRENCY_SYMBOLS } from '@/lib/settlement';
 import { X, Check, Percent, DollarSign, Users, Layers, Loader2, Repeat } from 'lucide-react';
 
@@ -13,8 +13,21 @@ interface Props {
   defaultCurrency: Currency;
   members: GroupMember[];
   fundCurrencies: Currency[];
+  /** Si viene, el formulario edita este gasto en lugar de crear uno nuevo. */
+  expense?: Expense | null;
   onClose: () => void;
   onSuccess: () => void;
+}
+
+/** Valores iniciales del formulario a partir de un gasto existente. */
+function initialCustomValues(expense: Expense): Record<string, string> {
+  const out: Record<string, string> = {};
+  (expense.expense_splits ?? []).forEach((s) => {
+    if (expense.split_type === 'percentage') out[s.member_id] = String(s.percentage ?? '');
+    else if (expense.split_type === 'shares') out[s.member_id] = String(s.shares ?? '');
+    else if (expense.split_type === 'exact') out[s.member_id] = String(s.amount_owed);
+  });
+  return out;
 }
 
 /** Fecha de la próxima ejecución según la frecuencia, en formato YYYY-MM-DD. */
@@ -38,18 +51,24 @@ export default function AddExpenseModal({
   defaultCurrency,
   members,
   fundCurrencies,
+  expense,
   onClose,
   onSuccess,
 }: Props) {
-  const [fromFund, setFromFund] = useState(false);
-  const [title, setTitle] = useState('');
-  const [amount, setAmount] = useState('');
-  const [currency, setCurrency] = useState<Currency>(defaultCurrency);
-  const [category, setCategory] = useState('general');
-  const [paidBy, setPaidBy] = useState<string>(members[0]?.id || '');
-  const [splitType, setSplitType] = useState<SplitType>('equal');
-  const [selectedMembers, setSelectedMembers] = useState<string[]>(members.map((m) => m.id));
-  const [customValues, setCustomValues] = useState<Record<string, string>>({});
+  const editing = Boolean(expense);
+  const [fromFund, setFromFund] = useState(expense?.paid_from_fund ?? false);
+  const [title, setTitle] = useState(expense?.title ?? '');
+  const [amount, setAmount] = useState(expense ? String(expense.amount) : '');
+  const [currency, setCurrency] = useState<Currency>(expense?.currency ?? defaultCurrency);
+  const [category, setCategory] = useState(expense?.category ?? 'general');
+  const [paidBy, setPaidBy] = useState<string>(expense?.paid_by_member_id ?? (members[0]?.id || ''));
+  const [splitType, setSplitType] = useState<SplitType>(expense?.split_type ?? 'equal');
+  const [selectedMembers, setSelectedMembers] = useState<string[]>(
+    expense ? (expense.expense_splits ?? []).map((s) => s.member_id) : members.map((m) => m.id)
+  );
+  const [customValues, setCustomValues] = useState<Record<string, string>>(
+    expense ? initialCustomValues(expense) : {}
+  );
   const [repeat, setRepeat] = useState<'' | RecurrenceFrequency>('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -145,6 +164,25 @@ export default function AddExpenseModal({
 
     setLoading(true);
     try {
+      if (expense) {
+        // Editar: actualiza el gasto y reemplaza sus partes en una sola transacción.
+        const { error: updateError } = await supabase.rpc('update_expense_with_splits', {
+          p_expense_id: expense.id,
+          p_title: title.trim(),
+          p_amount: numericAmount,
+          p_currency: currency,
+          p_paid_by_member_id: fromFund ? null : paidBy,
+          p_split_type: splitType,
+          p_splits: splitsPayload,
+          p_paid_from_fund: fromFund,
+          p_category: category,
+        });
+        if (updateError) throw updateError;
+        onSuccess();
+        onClose();
+        return;
+      }
+
       // Una sola llamada: el gasto y sus splits se guardan en una transacción.
       const { error: rpcError } = await supabase.rpc('create_expense_with_splits', {
         p_group_id: groupId,
@@ -189,7 +227,7 @@ export default function AddExpenseModal({
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
       <div className="w-full max-w-lg bg-[#0E121B] border border-white/10 rounded-3xl p-6 shadow-2xl max-h-[90vh] overflow-y-auto">
         <div className="flex items-center justify-between mb-5">
-          <h2 className="text-lg font-bold text-white">Nuevo gasto</h2>
+          <h2 className="text-lg font-bold text-white">{editing ? 'Editar gasto' : 'Nuevo gasto'}</h2>
           <button
             onClick={onClose}
             className="p-2 rounded-full bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white transition"
@@ -252,18 +290,20 @@ export default function AddExpenseModal({
                 ))}
               </select>
             </div>
-            <div>
-              <label className="block text-xs text-slate-400 mb-1.5">Repetir</label>
-              <select
-                value={repeat}
-                onChange={(e) => setRepeat(e.target.value as '' | RecurrenceFrequency)}
-                className="w-full px-3 py-3 rounded-2xl bg-[#161B26] border border-white/10 text-white text-sm focus:outline-none focus:border-lime-300"
-              >
-                <option value="">No se repite</option>
-                <option value="semanal">Cada semana</option>
-                <option value="mensual">Cada mes</option>
-              </select>
-            </div>
+            {!editing && (
+              <div>
+                <label className="block text-xs text-slate-400 mb-1.5">Repetir</label>
+                <select
+                  value={repeat}
+                  onChange={(e) => setRepeat(e.target.value as '' | RecurrenceFrequency)}
+                  className="w-full px-3 py-3 rounded-2xl bg-[#161B26] border border-white/10 text-white text-sm focus:outline-none focus:border-lime-300"
+                >
+                  <option value="">No se repite</option>
+                  <option value="semanal">Cada semana</option>
+                  <option value="mensual">Cada mes</option>
+                </select>
+              </div>
+            )}
           </div>
 
           <div>
@@ -387,7 +427,7 @@ export default function AddExpenseModal({
             ) : (
               <>
                 {repeat && <Repeat className="w-4 h-4" />}
-                Guardar gasto
+                {editing ? 'Guardar cambios' : 'Guardar gasto'}
               </>
             )}
           </button>
