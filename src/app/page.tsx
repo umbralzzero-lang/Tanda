@@ -126,6 +126,18 @@ export default function HomePage() {
   };
 
   const handleRemoveGuest = async (member: GroupMember) => {
+    // La base borra en cascada gastos y splits que dependan del miembro.
+    // Para no perder datos, no permitimos quitarlo si tiene movimientos.
+    const [{ count: paidCount, error: e1 }, { count: splitCount, error: e2 }] = await Promise.all([
+      supabase.from('expenses').select('id', { count: 'exact', head: true }).eq('paid_by_member_id', member.id),
+      supabase.from('expense_splits').select('id', { count: 'exact', head: true }).eq('member_id', member.id),
+    ]);
+    if (e1 || e2) return showError((e1 || e2)?.message ?? 'Error al verificar movimientos');
+    if ((paidCount ?? 0) > 0 || (splitCount ?? 0) > 0) {
+      return showError(
+        `No se puede quitar a ${member.display_name} porque tiene gastos cargados. Borrá antes esos gastos.`
+      );
+    }
     if (!window.confirm(`¿Quitar a ${member.display_name} del grupo?`)) return;
     const { error } = await supabase.from('group_members').delete().eq('id', member.id);
     if (error) return showError(error.message);
