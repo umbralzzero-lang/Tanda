@@ -32,6 +32,13 @@ export default function PaymentsPanel({ members, payments, defaultCurrency, pref
 
   const nameOf = (id: string) => members.find((m) => m.id === id)?.display_name ?? 'Miembro eliminado';
 
+  // Los miembros pueden llegar después de montar el panel: si los campos quedaron vacíos,
+  // se completan con las dos primeras personas (lo que muestra el selector).
+  useEffect(() => {
+    if (!from && members[0]) setFrom(members[0].id);
+    if (!to && (members[1] ?? members[0])) setTo((members[1] ?? members[0]).id);
+  }, [members, from, to]);
+
   // Al tocar "Saldar" en una deuda, el formulario se llena con esos datos.
   useEffect(() => {
     if (!prefill) return;
