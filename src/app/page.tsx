@@ -79,38 +79,15 @@ export default function HomePage() {
 
   const handleJoin = async (code: string) => {
     if (!user) return;
-    // Búsqueda sin distinguir mayúsculas; distingue "no existe" de un error real.
-    const { data: target, error } = await supabase
-      .from('groups')
-      .select('*')
-      .ilike('invite_code', code)
-      .maybeSingle();
-
+    const userName = user.user_metadata?.full_name || user.email?.split('@')[0] || 'Nuevo miembro';
+    // La función valida el código y agrega al usuario, sin exponer el grupo antes de unirse.
+    const { data: joined, error } = await supabase.rpc('join_group_by_code', {
+      p_code: code,
+      p_display_name: userName,
+    });
     if (error) return showError(error.message);
-    if (!target) return showError('Código no encontrado');
-
-    const { data: existing, error: existingError } = await supabase
-      .from('group_members')
-      .select('id')
-      .eq('group_id', target.id)
-      .eq('user_id', user.id)
-      .maybeSingle();
-    if (existingError) return showError(existingError.message);
-
-    if (!existing) {
-      const userName = user.user_metadata?.full_name || user.email?.split('@')[0] || 'Nuevo miembro';
-      const { error: insertError } = await supabase.from('group_members').insert({
-        group_id: target.id,
-        user_id: user.id,
-        display_name: userName,
-        email: user.email,
-        is_guest: false,
-      });
-      if (insertError) return showError(insertError.message);
-    }
-
     await reloadGroups();
-    setSelectedId(target.id);
+    if (joined) setSelectedId(joined.id);
   };
 
   const handleAddGuest = async (name: string) => {
