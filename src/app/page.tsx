@@ -22,7 +22,8 @@ import {
   spendingBreakdown,
 } from '@/lib/settlement';
 import { Currency, Expense, FundContribution, GroupMember, Payment, RecurringExpense, Settlement } from '@/types';
-import { LogOut, Sparkles, X } from 'lucide-react';
+import PasswordForm from '@/components/PasswordForm';
+import { KeyRound, LogOut, Sparkles, X } from 'lucide-react';
 
 export default function HomePage() {
   const [user, setUser] = useState<User | null>(null);
@@ -32,6 +33,8 @@ export default function HomePage() {
   const [flash, setFlash] = useState<string | null>(null);
   const [prefill, setPrefill] = useState<PaymentPrefill | null>(null);
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
+  const [recovering, setRecovering] = useState(false);
+  const [showAccount, setShowAccount] = useState(false);
 
   const { groups, selectedGroup, setSelectedId, reload: reloadGroups, error: groupsError } =
     useUserGroups(user);
@@ -52,8 +55,10 @@ export default function HomePage() {
       setUser(session?.user ?? null);
       setAuthLoading(false);
     });
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data: listener } = supabase.auth.onAuthStateChange((event, session) => {
       setUser(session?.user ?? null);
+      // Al abrir el enlace del correo de "olvidé mi contraseña", pedimos una contraseña nueva.
+      if (event === 'PASSWORD_RECOVERY') setRecovering(true);
     });
     return () => listener.subscription.unsubscribe();
   }, []);
@@ -254,6 +259,19 @@ export default function HomePage() {
 
   if (!user) return <AuthView />;
 
+  if (recovering) {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-4 bg-[#07090E]">
+        <PasswordForm
+          title="Elegí tu nueva contraseña"
+          description="Vas a usarla la próxima vez que inicies sesión."
+          submitLabel="Guardar contraseña"
+          onDone={() => setRecovering(false)}
+        />
+      </div>
+    );
+  }
+
   const errorMessage = flash ?? groupsError ?? detailsError;
 
   return (
@@ -267,6 +285,13 @@ export default function HomePage() {
           </div>
           <div className="flex items-center gap-3">
             <span className="hidden sm:inline text-xs text-slate-400">{user.email}</span>
+            <button
+              onClick={() => setShowAccount(true)}
+              className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 transition"
+              title="Cambiar contraseña"
+            >
+              <KeyRound className="w-4 h-4" />
+            </button>
             <button
               onClick={() => supabase.auth.signOut()}
               className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 transition"
@@ -370,6 +395,18 @@ export default function HomePage() {
           )}
         </section>
       </main>
+
+      {showAccount && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
+          <PasswordForm
+            title="Cambiar contraseña"
+            description={`Cuenta: ${user.email ?? ''}. Usá una contraseña que no uses en otros sitios.`}
+            submitLabel="Guardar contraseña"
+            onDone={() => setShowAccount(false)}
+            onCancel={() => setShowAccount(false)}
+          />
+        </div>
+      )}
 
       {(showExpenseModal || editingExpense) && selectedGroup && (
         <AddExpenseModal
