@@ -40,3 +40,16 @@ export function splitByPercentage(
     percentage: e.percentage,
   }));
 }
+
+/** Reparte por partes: si Ana tiene 2 partes y Beto 1, Ana paga el doble. */
+export function splitByShares(
+  total: number,
+  entries: { member_id: string; shares: number }[]
+): { member_id: string; amount_owed: number; shares: number }[] {
+  const amounts = distributeCents(total, entries.map((e) => e.shares));
+  return entries.map((e, i) => ({
+    member_id: e.member_id,
+    amount_owed: amounts[i],
+    shares: e.shares,
+  }));
+}

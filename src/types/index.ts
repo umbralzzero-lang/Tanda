@@ -1,5 +1,6 @@
 export type Currency = 'UYU' | 'USD' | 'ARS' | 'EUR';
-export type SplitType = 'equal' | 'exact' | 'percentage';
+export type SplitType = 'equal' | 'exact' | 'percentage' | 'shares';
+export type RecurrenceFrequency = 'semanal' | 'mensual';
 
 export interface Group {
   id: string;
@@ -27,6 +28,7 @@ export interface ExpenseSplit {
   member_id: string;
   amount_owed: number;
   percentage?: number | null;
+  shares?: number | null;
 }
 
 export interface Expense {
@@ -42,6 +44,7 @@ export interface Expense {
   category: string;
   expense_date: string;
   created_at: string;
+  recurring_id?: string | null;
   expense_splits?: ExpenseSplit[];
 }
 
@@ -52,6 +55,54 @@ export interface FundContribution {
   amount: number;
   currency: Currency;
   contributed_at: string;
+}
+
+export interface Payment {
+  id: string;
+  group_id: string;
+  from_member_id: string;
+  to_member_id: string;
+  amount: number;
+  currency: Currency;
+  note: string | null;
+  paid_at: string;
+  created_at: string;
+}
+
+export interface ExpenseComment {
+  id: string;
+  expense_id: string;
+  group_id: string;
+  user_id: string;
+  author_name: string;
+  body: string;
+  created_at: string;
+}
+
+export interface ActivityEntry {
+  id: string;
+  group_id: string;
+  actor_name: string;
+  action: string;
+  detail: string;
+  created_at: string;
+}
+
+/** Plantilla de gasto recurrente. `splits` guarda los montos fijos por miembro. */
+export interface RecurringExpense {
+  id: string;
+  group_id: string;
+  title: string;
+  amount: number;
+  currency: Currency;
+  paid_by_member_id: string;
+  category: string;
+  split_type: SplitType;
+  splits: { member_id: string; amount_owed: number; percentage?: number | null; shares?: number | null }[];
+  frequency: RecurrenceFrequency;
+  next_run: string;
+  active: boolean;
+  created_at: string;
 }
 
 export interface Settlement {

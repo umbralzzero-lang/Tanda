@@ -1,4 +1,4 @@
-import { Currency, Expense, FundContribution, GroupMember, Settlement } from '@/types';
+import { Currency, Expense, FundContribution, GroupMember, Payment, Settlement } from '@/types';
 import { distributeCents } from '@/lib/split';
 
 export const CURRENCIES: Currency[] = ['UYU', 'USD', 'ARS', 'EUR'];
@@ -47,7 +47,8 @@ const cents = (n: number) => Math.round(Number(n) * 100);
 export function calculateBalancesAndSettlements(
   members: GroupMember[],
   expenses: Expense[],
-  contributions: FundContribution[] = []
+  contributions: FundContribution[] = [],
+  payments: Payment[] = []
 ): GroupAccounts {
   const balancesByCurrency = {} as Record<Currency, Record<string, number>>;
   const totalsByCurrency = {} as Record<Currency, number>;
@@ -61,6 +62,12 @@ export function calculateBalancesAndSettlements(
 
   contributions.forEach((c) => {
     contribCents[c.currency][c.member_id] = (contribCents[c.currency][c.member_id] || 0) + cents(c.amount);
+  });
+
+  // Un pago de A a B reduce lo que A debe (su saldo sube) y lo que B le debe a A.
+  payments.forEach((p) => {
+    netCents[p.currency][p.from_member_id] = (netCents[p.currency][p.from_member_id] || 0) + cents(p.amount);
+    netCents[p.currency][p.to_member_id] = (netCents[p.currency][p.to_member_id] || 0) - cents(p.amount);
   });
 
   expenses.forEach((exp) => {
@@ -145,4 +152,118 @@ export function calculateBalancesAndSettlements(
   });
 
   return { balancesByCurrency, settlements, totalsByCurrency, fundByCurrency };
+}
+
+/**
+ * Deudas por pares SIN simplificar: quién le debe a quién según cada gasto.
+ * Mismos saldos netos que la versión simplificada, pero sin cruzar deudas.
+ *
+ * - Gasto normal: cada participante le debe su parte al pagador.
+ * - Gasto del fondo: la parte de cada miembro se reparte entre los aportantes
+ *   en proporción a sus aportes (su propia parte no se le debe a sí mismo).
+ * - Pagos: reducen la deuda del que paga hacia quien recibe.
+ */
+export function calculatePairwiseDebts(
+  members: GroupMember[],
+  expenses: Expense[],
+  contributions: FundContribution[] = [],
+  payments: Payment[] = []
+): Settlement[] {
+  const memberMap = new Map(members.map((m) => [m.id, m]));
+  const result: Settlement[] = [];
+
+  CURRENCIES.forEach((curr) => {
+    // owed[de][a] = centavos que "de" le debe a "a" (puede quedar negativo tras un pago).
+    const owed = new Map<string, Map<string, number>>();
+    const addOwed = (from: string, to: string, amount: number) => {
+      if (from === to || amount === 0) return;
+      if (!owed.has(from)) owed.set(from, new Map());
+      const row = owed.get(from)!;
+      row.set(to, (row.get(to) || 0) + amount);
+    };
+
+    const contribs = new Map<string, number>();
+    contributions
+      .filter((c) => c.currency === curr)
+      .forEach((c) => contribs.set(c.member_id, (contribs.get(c.member_id) || 0) + cents(c.amount)));
+    const contributorIds = Array.from(contribs.keys()).filter((id) => (contribs.get(id) || 0) > 0);
+
+    expenses
+      .filter((e) => e.currency === curr)
+      .forEach((exp) => {
+        exp.expense_splits?.forEach((split) => {
+          const share = cents(split.amount_owed);
+          if (exp.paid_from_fund) {
+            if (contributorIds.length === 0) return;
+            const parts = distributeCents(
+              share / 100,
+              contributorIds.map((id) => contribs.get(id) || 0)
+            );
+            contributorIds.forEach((id, i) => addOwed(split.member_id, id, Math.round(parts[i] * 100)));
+          } else if (exp.paid_by_member_id) {
+            addOwed(split.member_id, exp.paid_by_member_id, share);
+          }
+        });
+      });
+
+    payments
+      .filter((p) => p.currency === curr)
+      .forEach((p) => addOwed(p.from_member_id, p.to_member_id, -cents(p.amount)));
+
+    // Compensa en ambas direcciones: A→B menos B→A da la deuda neta del par.
+    const pairs = new Set<string>();
+    owed.forEach((row, from) => row.forEach((_, to) => pairs.add([from, to].sort().join('|'))));
+
+    pairs.forEach((key) => {
+      const [a, b] = key.split('|');
+      const net = (owed.get(a)?.get(b) || 0) - (owed.get(b)?.get(a) || 0);
+      if (net === 0) return;
+      const [debtorId, creditorId] = net > 0 ? [a, b] : [b, a];
+      const amount = Math.abs(net);
+      result.push({
+        from: memberMap.get(debtorId) ?? { ...REMOVED_MEMBER, id: debtorId },
+        to: memberMap.get(creditorId) ?? { ...REMOVED_MEMBER, id: creditorId },
+        amount: amount / 100,
+        currency: curr,
+      });
+    });
+  });
+
+  return result.sort((x, y) => y.amount - x.amount);
+}
+
+/** Estadísticas del grupo por moneda: gasto por categoría y participación por persona. */
+export function spendingBreakdown(expenses: Expense[], members: GroupMember[]) {
+  const byCategory: Record<Currency, Record<string, number>> = { UYU: {}, USD: {}, ARS: {}, EUR: {} };
+  const byMember: Record<Currency, Record<string, number>> = { UYU: {}, USD: {}, ARS: {}, EUR: {} };
+
+  expenses.forEach((exp) => {
+    const cat = exp.category || 'general';
+    byCategory[exp.currency][cat] = (byCategory[exp.currency][cat] || 0) + cents(exp.amount);
+    exp.expense_splits?.forEach((split) => {
+      byMember[exp.currency][split.member_id] =
+        (byMember[exp.currency][split.member_id] || 0) + cents(split.amount_owed);
+    });
+  });
+
+  const toUnits = (rec: Record<string, number>) =>
+    Object.fromEntries(Object.entries(rec).map(([k, v]) => [k, v / 100]));
+
+  const memberNames = new Map(members.map((m) => [m.id, m.display_name]));
+  const perMember = {} as Record<Currency, { name: string; amount: number }[]>;
+  CURRENCIES.forEach((curr) => {
+    perMember[curr] = Object.entries(byMember[curr])
+      .map(([id, c]) => ({ name: memberNames.get(id) ?? 'Miembro eliminado', amount: c / 100 }))
+      .sort((a, b) => b.amount - a.amount);
+  });
+
+  return {
+    byCategory: {
+      UYU: toUnits(byCategory.UYU),
+      USD: toUnits(byCategory.USD),
+      ARS: toUnits(byCategory.ARS),
+      EUR: toUnits(byCategory.EUR),
+    } as Record<Currency, Record<string, number>>,
+    perMember,
+  };
 }
