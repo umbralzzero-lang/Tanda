@@ -35,12 +35,23 @@ export interface Expense {
   title: string;
   amount: number;
   currency: Currency;
-  paid_by_member_id: string;
+  /** null si el gasto se pagó desde el fondo común */
+  paid_by_member_id: string | null;
+  paid_from_fund: boolean;
   split_type: SplitType;
   category: string;
   expense_date: string;
   created_at: string;
   expense_splits?: ExpenseSplit[];
+}
+
+export interface FundContribution {
+  id: string;
+  group_id: string;
+  member_id: string;
+  amount: number;
+  currency: Currency;
+  contributed_at: string;
 }
 
 export interface Settlement {

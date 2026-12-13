@@ -1,4 +1,5 @@
-import { Currency, Expense, GroupMember, Settlement } from '@/types';
+import { Currency, Expense, FundContribution, GroupMember, Settlement } from '@/types';
+import { distributeCents } from '@/lib/split';
 
 export const CURRENCIES: Currency[] = ['UYU', 'USD', 'ARS', 'EUR'];
 
@@ -28,47 +29,50 @@ export interface GroupAccounts {
   balancesByCurrency: Record<Currency, Record<string, number>>;
   settlements: Settlement[];
   totalsByCurrency: Record<Currency, number>;
+  fundByCurrency: Record<Currency, { contributed: number; spent: number; available: number }>;
 }
+
+const cents = (n: number) => Math.round(Number(n) * 100);
 
 /**
  * Calcula saldos netos por moneda y las transferencias mínimas (greedy).
- * Los saldos se calculan en centavos enteros para evitar errores de coma flotante.
- * Los pagos o splits de miembros que ya no existen NO se descartan: se
- * contabilizan igual y se muestran como "Miembro eliminado".
+ *
+ * - Todo se calcula en centavos enteros.
+ * - Gastos normales: el pagador recibe el monto; cada participante debe su parte.
+ * - Fondo común: los gastos pagados desde el fondo se reparten entre los miembros
+ *   en proporción a lo que cada uno aportó. Así, quien aportó más queda como acreedor
+ *   y quien aportó menos como deudor, aunque el gasto lo haya pagado el fondo.
+ * - Pagos de miembros que ya no están en el grupo no se descartan ("Miembro eliminado").
  */
 export function calculateBalancesAndSettlements(
   members: GroupMember[],
-  expenses: Expense[]
+  expenses: Expense[],
+  contributions: FundContribution[] = []
 ): GroupAccounts {
   const balancesByCurrency = {} as Record<Currency, Record<string, number>>;
   const totalsByCurrency = {} as Record<Currency, number>;
-  const totalCents: Record<Currency, number> = { UYU: 0, USD: 0, ARS: 0, EUR: 0 };
+  const fundByCurrency = {} as GroupAccounts['fundByCurrency'];
   const memberMap = new Map(members.map((m) => [m.id, m]));
 
-  CURRENCIES.forEach((curr) => {
-    balancesByCurrency[curr] = {};
-    members.forEach((m) => (balancesByCurrency[curr][m.id] = 0));
-    totalsByCurrency[curr] = 0;
+  const netCents: Record<Currency, Record<string, number>> = { UYU: {}, USD: {}, ARS: {}, EUR: {} };
+  const totalCents: Record<Currency, number> = { UYU: 0, USD: 0, ARS: 0, EUR: 0 };
+  const contribCents: Record<Currency, Record<string, number>> = { UYU: {}, USD: {}, ARS: {}, EUR: {} };
+  const fundSpentCents: Record<Currency, number> = { UYU: 0, USD: 0, ARS: 0, EUR: 0 };
+
+  contributions.forEach((c) => {
+    contribCents[c.currency][c.member_id] = (contribCents[c.currency][c.member_id] || 0) + cents(c.amount);
   });
-
-  const ensure = (curr: Currency, memberId: string) => {
-    if (balancesByCurrency[curr][memberId] === undefined) balancesByCurrency[curr][memberId] = 0;
-  };
-
-  // Trabajamos en centavos enteros.
-  const cents = (n: number) => Math.round(Number(n) * 100);
-  const netCents: Record<Currency, Record<string, number>> = {
-    UYU: {},
-    USD: {},
-    ARS: {},
-    EUR: {},
-  };
 
   expenses.forEach((exp) => {
     const curr = exp.currency;
     totalCents[curr] += cents(exp.amount);
-    netCents[curr][exp.paid_by_member_id] =
-      (netCents[curr][exp.paid_by_member_id] || 0) + cents(exp.amount);
+
+    if (exp.paid_from_fund) {
+      fundSpentCents[curr] += cents(exp.amount);
+    } else if (exp.paid_by_member_id) {
+      netCents[curr][exp.paid_by_member_id] =
+        (netCents[curr][exp.paid_by_member_id] || 0) + cents(exp.amount);
+    }
 
     exp.expense_splits?.forEach((split) => {
       netCents[curr][split.member_id] =
@@ -77,9 +81,30 @@ export function calculateBalancesAndSettlements(
   });
 
   CURRENCIES.forEach((curr) => {
+    // Gasto del fondo repartido según aportes.
+    const contributorIds = Object.keys(contribCents[curr]).filter((id) => contribCents[curr][id] > 0);
+    if (fundSpentCents[curr] > 0 && contributorIds.length > 0) {
+      const shares = distributeCents(
+        fundSpentCents[curr] / 100,
+        contributorIds.map((id) => contribCents[curr][id])
+      );
+      contributorIds.forEach((id, i) => {
+        netCents[curr][id] = (netCents[curr][id] || 0) + Math.round(shares[i] * 100);
+      });
+    }
+
+    const contributed = Object.values(contribCents[curr]).reduce((a, b) => a + b, 0);
+    fundByCurrency[curr] = {
+      contributed: contributed / 100,
+      spent: fundSpentCents[curr] / 100,
+      available: (contributed - fundSpentCents[curr]) / 100,
+    };
+
     totalsByCurrency[curr] = totalCents[curr] / 100;
+
+    balancesByCurrency[curr] = {};
+    members.forEach((m) => (balancesByCurrency[curr][m.id] = 0));
     Object.entries(netCents[curr]).forEach(([memberId, c]) => {
-      ensure(curr, memberId);
       balancesByCurrency[curr][memberId] = c / 100;
     });
   });
@@ -105,8 +130,8 @@ export function calculateBalancesAndSettlements(
       const creditor = creditors[j];
       const moved = Math.min(debtor.cents, creditor.cents);
 
-      const from = memberMap.get(debtor.id) ?? { ...REMOVED_MEMBER, id: debtor.id, group_id: '' };
-      const to = memberMap.get(creditor.id) ?? { ...REMOVED_MEMBER, id: creditor.id, group_id: '' };
+      const from = memberMap.get(debtor.id) ?? { ...REMOVED_MEMBER, id: debtor.id };
+      const to = memberMap.get(creditor.id) ?? { ...REMOVED_MEMBER, id: creditor.id };
 
       if (moved > 0) {
         settlements.push({ from, to, amount: moved / 100, currency: curr });
@@ -119,5 +144,5 @@ export function calculateBalancesAndSettlements(
     }
   });
 
-  return { balancesByCurrency, settlements, totalsByCurrency };
+  return { balancesByCurrency, settlements, totalsByCurrency, fundByCurrency };
 }

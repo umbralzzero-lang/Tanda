@@ -31,7 +31,7 @@ export default function ExpenseList({ expenses, members, onDelete }: Props) {
       ) : (
         <div className="space-y-2.5">
           {expenses.map((exp) => {
-            const payer = memberMap.get(exp.paid_by_member_id);
+            const payer = exp.paid_by_member_id ? memberMap.get(exp.paid_by_member_id) : undefined;
             return (
               <div
                 key={exp.id}
@@ -40,7 +40,11 @@ export default function ExpenseList({ expenses, members, onDelete }: Props) {
                 <div>
                   <div className="font-semibold text-sm text-white">{exp.title}</div>
                   <div className="text-xs text-slate-400 mt-0.5">
-                    Pagó <span className="text-slate-200 font-medium">{payer?.display_name || 'Alguien'}</span> ·{' '}
+                    {exp.paid_from_fund ? (
+                      <span className="text-amber-300 font-medium">Pagado desde el fondo común</span>
+                    ) : (
+                      <>Pagó <span className="text-slate-200 font-medium">{payer?.display_name || 'Alguien'}</span></>
+                    )} ·{' '}
                     <span>{SPLIT_LABELS[exp.split_type] ?? exp.split_type}</span>
                   </div>
                 </div>
