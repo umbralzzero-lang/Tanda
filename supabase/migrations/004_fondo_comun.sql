@@ -97,3 +97,6 @@ grant execute on function public.create_expense_with_splits(uuid, text, numeric,
 
 -- Aplicada en producción junto con 004: agrega la tabla a realtime.
 alter publication supabase_realtime add table public.fund_contributions;
+
+-- Permisos para el rol de la app (la tabla nueva no los hereda por defecto).
+grant select, insert, update, delete on public.fund_contributions to authenticated;
