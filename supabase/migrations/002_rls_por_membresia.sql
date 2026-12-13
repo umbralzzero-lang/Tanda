@@ -15,11 +15,17 @@ as $$
   );
 $$;
 
+-- Activar RLS (en la base viva estaba DESACTIVADO: cualquiera con la anon key tenía acceso total).
+alter table public.groups enable row level security;
+alter table public.group_members enable row level security;
+alter table public.expenses enable row level security;
+alter table public.expense_splits enable row level security;
+
 -- Quitar las políticas viejas
-drop policy if exists "Usuarios autenticados pueden gestionar grupos" on public.groups;
-drop policy if exists "Usuarios autenticados pueden gestionar miembros" on public.group_members;
-drop policy if exists "Usuarios autenticados pueden gestionar gastos" on public.expenses;
-drop policy if exists "Usuarios autenticados pueden gestionar divisiones" on public.expense_splits;
+drop policy if exists "Acceso total grupos" on public.groups;
+drop policy if exists "Acceso total miembros" on public.group_members;
+drop policy if exists "Acceso total gastos" on public.expenses;
+drop policy if exists "Acceso total divisiones" on public.expense_splits;
 
 -- groups
 create policy "groups_select" on public.groups for select
