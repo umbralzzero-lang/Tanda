@@ -185,9 +185,8 @@ export default function HomePage() {
       <header className="sticky top-0 z-30 border-b border-white/10 bg-[#07090E]/80 backdrop-blur-xl">
         <div className="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-lime-300 text-slate-950 flex items-center justify-center font-black text-lg">
-              T
-            </div>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src="/logo.svg" alt="Logo de Tanda" className="w-9 h-9 rounded-xl" />
             <span className="font-bold text-lg tracking-tight">Tanda</span>
           </div>
           <div className="flex items-center gap-3">

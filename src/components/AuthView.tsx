@@ -53,9 +53,7 @@ export default function AuthView() {
 
       <div className="w-full max-w-md bg-white/[0.03] border border-white/10 backdrop-blur-2xl rounded-3xl p-8 shadow-2xl relative z-10">
         <div className="flex items-center gap-2.5 mb-6">
-          <div className="w-10 h-10 rounded-2xl bg-lime-300 text-slate-950 flex items-center justify-center font-black text-xl shadow-[0_0_25px_rgba(190,242,100,0.4)]">
-            T
-          </div>
+          <img src="/logo.svg" alt="Logo de Tanda" className="w-10 h-10 rounded-2xl shadow-[0_0_25px_rgba(190,242,100,0.4)]" />
           <div>
             <span className="text-xl font-bold tracking-tight text-white">Tanda</span>
             <span className="ml-2 text-[10px] uppercase tracking-widest px-2 py-0.5 rounded-full bg-lime-300/15 text-lime-300 border border-lime-300/30">
