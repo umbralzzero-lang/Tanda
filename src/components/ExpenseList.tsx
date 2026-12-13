@@ -138,6 +138,7 @@ export default function ExpenseList({
         <div className="space-y-2.5">
           {visible.map((exp) => {
             const payer = exp.paid_by_member_id ? memberMap.get(exp.paid_by_member_id) : undefined;
+            const creator = exp.created_by_member_id ? memberMap.get(exp.created_by_member_id) : undefined;
             const splitLabel = SPLIT_LABELS[exp.split_type as keyof typeof SPLIT_LABELS] ?? exp.split_type;
             const commentsOpen = openComments === exp.id;
             return (
@@ -155,6 +156,9 @@ export default function ExpenseList({
                       {exp.recurring_id && <Repeat className="w-3 h-3 text-lime-300" aria-label="Recurrente" />}
                     </div>
                     <div className="text-xs text-slate-400 mt-0.5">
+                      {creator && creator.id !== exp.paid_by_member_id && (
+                        <>Cargado por <span className="text-slate-200 font-medium">{creator.display_name}</span> · </>
+                      )}
                       {exp.paid_from_fund ? (
                         <span className="text-amber-300 font-medium">Pagado desde el fondo común</span>
                       ) : (
