@@ -45,6 +45,8 @@ export interface Expense {
   expense_date: string;
   created_at: string;
   recurring_id?: string | null;
+  /** Miembro que cargó el gasto. null en gastos anteriores a este dato. */
+  created_by_member_id?: string | null;
   expense_splits?: ExpenseSplit[];
 }
 
