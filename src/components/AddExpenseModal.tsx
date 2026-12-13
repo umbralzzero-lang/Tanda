@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { supabase } from '@/lib/supabase';
+import { splitEqually, splitByPercentage } from '@/lib/split';
 import { Currency, GroupMember, SplitType } from '@/types';
 import { CURRENCY_SYMBOLS } from '@/lib/settlement';
 import { X, Check, Percent, DollarSign, Users, Loader2 } from 'lucide-react';
@@ -52,82 +53,66 @@ export default function AddExpenseModal({
       return;
     }
 
-    let splitsPayload: { member_id: string; amount_owed: number; percentage?: number }[] = [];
+    if (!Number.isFinite(numericAmount)) {
+      setError('El monto no es válido.');
+      return;
+    }
+
+    let splitsPayload: { member_id: string; amount_owed: number; percentage?: number | null }[] = [];
 
     if (splitType === 'equal') {
       if (selectedMembers.length === 0) {
         setError('Seleccioná al menos un participante.');
         return;
       }
-      const share = Math.round((numericAmount / selectedMembers.length) * 100) / 100;
-      splitsPayload = selectedMembers.map((memberId, index) => {
-        const adjusted =
-          index === selectedMembers.length - 1
-            ? Math.round((numericAmount - share * (selectedMembers.length - 1)) * 100) / 100
-            : share;
-        return { member_id: memberId, amount_owed: adjusted };
-      });
+      splitsPayload = splitEqually(numericAmount, selectedMembers);
     } else if (splitType === 'exact') {
-      let sum = 0;
-      members.forEach((m) => {
-        const val = parseFloat(customValues[m.id] || '0') || 0;
-        if (val > 0) {
-          sum += val;
-          splitsPayload.push({ member_id: m.id, amount_owed: Math.round(val * 100) / 100 });
-        }
-      });
-      if (Math.abs(sum - numericAmount) > 0.05) {
+      const entries = members
+        .map((m) => ({ member_id: m.id, value: parseFloat(customValues[m.id] || '0') || 0 }))
+        .filter((e) => e.value > 0);
+      if (entries.length === 0) {
+        setError('Asigná un monto a al menos un participante.');
+        return;
+      }
+      const sumCents = entries.reduce((acc, e) => acc + Math.round(e.value * 100), 0);
+      if (sumCents !== Math.round(numericAmount * 100)) {
         setError(
-          `La suma de los montos (${CURRENCY_SYMBOLS[currency]} ${sum.toFixed(2)}) no coincide con el total (${CURRENCY_SYMBOLS[currency]} ${numericAmount.toFixed(2)}).`
+          `La suma de los montos (${CURRENCY_SYMBOLS[currency]} ${(sumCents / 100).toFixed(2)}) no coincide con el total (${CURRENCY_SYMBOLS[currency]} ${numericAmount.toFixed(2)}).`
         );
         return;
       }
-    } else if (splitType === 'percentage') {
-      let pctSum = 0;
-      members.forEach((m) => {
-        const pct = parseFloat(customValues[m.id] || '0') || 0;
-        if (pct > 0) {
-          pctSum += pct;
-          splitsPayload.push({
-            member_id: m.id,
-            amount_owed: Math.round(((numericAmount * pct) / 100) * 100) / 100,
-            percentage: pct,
-          });
-        }
-      });
-      if (Math.abs(pctSum - 100) > 0.1) {
-        setError(`Los porcentajes suman ${pctSum.toFixed(1)}%. Deben sumar exactamente 100%.`);
+      splitsPayload = entries.map((e) => ({
+        member_id: e.member_id,
+        amount_owed: Math.round(e.value * 100) / 100,
+      }));
+    } else {
+      const entries = members
+        .map((m) => ({ member_id: m.id, percentage: parseFloat(customValues[m.id] || '0') || 0 }))
+        .filter((e) => e.percentage > 0);
+      const pctSumHundredths = entries.reduce((acc, e) => acc + Math.round(e.percentage * 100), 0);
+      if (pctSumHundredths !== 10000) {
+        setError(
+          `Los porcentajes suman ${(pctSumHundredths / 100).toFixed(2)}%. Deben sumar exactamente 100%.`
+        );
         return;
       }
+      splitsPayload = splitByPercentage(numericAmount, entries);
     }
 
     setLoading(true);
     try {
-      const { data: expenseData, error: expError } = await supabase
-        .from('expenses')
-        .insert({
-          group_id: groupId,
-          title: title.trim(),
-          amount: numericAmount,
-          currency,
-          paid_by_member_id: paidBy,
-          split_type: splitType,
-        })
-        .select()
-        .single();
+      // Una sola llamada: el gasto y sus splits se guardan en una transacción.
+      const { error: rpcError } = await supabase.rpc('create_expense_with_splits', {
+        p_group_id: groupId,
+        p_title: title.trim(),
+        p_amount: numericAmount,
+        p_currency: currency,
+        p_paid_by_member_id: paidBy,
+        p_split_type: splitType,
+        p_splits: splitsPayload,
+      });
 
-      if (expError) throw expError;
-
-      const { error: splitError } = await supabase.from('expense_splits').insert(
-        splitsPayload.map((s) => ({
-          expense_id: expenseData.id,
-          member_id: s.member_id,
-          amount_owed: s.amount_owed,
-          percentage: s.percentage ?? null,
-        }))
-      );
-
-      if (splitError) throw splitError;
+      if (rpcError) throw rpcError;
 
       onSuccess();
       onClose();

@@ -1,204 +1,149 @@
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useMemo, useState, useCallback } from 'react';
 import { supabase } from '@/lib/supabase';
 import { User } from '@supabase/supabase-js';
 import AuthView from '@/components/AuthView';
 import AddExpenseModal from '@/components/AddExpenseModal';
-import { Currency, Expense, Group, GroupMember } from '@/types';
-import { calculateBalancesAndSettlements, formatMoney } from '@/lib/settlement';
-import {
-  Plus,
-  LogOut,
-  Users,
-  Receipt,
-  ArrowRightLeft,
-  UserPlus,
-  Copy,
-  Check,
-  Trash2,
-  Sparkles,
-  Wallet,
-} from 'lucide-react';
+import GroupsSidebar from '@/components/GroupsSidebar';
+import MembersPanel from '@/components/MembersPanel';
+import ExpenseList from '@/components/ExpenseList';
+import { GroupHeader, GroupSummary } from '@/components/GroupSummary';
+import { useUserGroups } from '@/hooks/useUserGroups';
+import { useGroupDetails } from '@/hooks/useGroupDetails';
+import { CURRENCIES, calculateBalancesAndSettlements } from '@/lib/settlement';
+import { Currency, Expense, GroupMember } from '@/types';
+import { LogOut, Sparkles, X } from 'lucide-react';
 
 export default function HomePage() {
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
-
-  const [groups, setGroups] = useState<Group[]>([]);
-  const [selectedGroup, setSelectedGroup] = useState<Group | null>(null);
-  const [members, setMembers] = useState<GroupMember[]>([]);
-  const [expenses, setExpenses] = useState<Expense[]>([]);
-
-  const [showNewGroup, setShowNewGroup] = useState(false);
-  const [newGroupName, setNewGroupName] = useState('');
-  const [newGroupEmoji, setNewGroupEmoji] = useState('🔥');
-  const [newGroupCurrency, setNewGroupCurrency] = useState<Currency>('UYU');
-
-  const [inviteCodeInput, setInviteCodeInput] = useState('');
-  const [guestNameInput, setGuestNameInput] = useState('');
   const [showExpenseModal, setShowExpenseModal] = useState(false);
-  const [copiedCode, setCopiedCode] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [flash, setFlash] = useState<string | null>(null);
+
+  const { groups, selectedGroup, setSelectedId, reload: reloadGroups, error: groupsError } =
+    useUserGroups(user);
+  const { members, expenses, error: detailsError, reload: reloadDetails } = useGroupDetails(
+    selectedGroup?.id ?? null
+  );
+
+  const showError = useCallback((msg: string) => setFlash(msg), []);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
       setUser(session?.user ?? null);
       setAuthLoading(false);
     });
-
     const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
       setUser(session?.user ?? null);
     });
-
     return () => listener.subscription.unsubscribe();
   }, []);
 
-  const loadGroups = useCallback(async () => {
+  useEffect(() => {
+    if (!flash) return;
+    const t = setTimeout(() => setFlash(null), 5000);
+    return () => clearTimeout(t);
+  }, [flash]);
+
+  // Los saldos solo se recalculan cuando cambian miembros o gastos.
+  const accounts = useMemo(() => calculateBalancesAndSettlements(members, expenses), [members, expenses]);
+  const activeCurrencies = useMemo(
+    () => CURRENCIES.filter((c) => accounts.totalsByCurrency[c] > 0),
+    [accounts.totalsByCurrency]
+  );
+
+  const handleCreateGroup = async (name: string, emoji: string, currency: Currency) => {
     if (!user) return;
-    const { data: memberRows } = await supabase
-      .from('group_members')
-      .select('group_id')
-      .eq('user_id', user.id);
-
-    const groupIds = memberRows?.map((r) => r.group_id) || [];
-    if (groupIds.length === 0) {
-      setGroups([]);
-      setSelectedGroup(null);
-      return;
-    }
-
-    const { data: groupRows } = await supabase
+    const { data: created, error } = await supabase
       .from('groups')
-      .select('*')
-      .in('id', groupIds)
-      .order('created_at', { ascending: false });
-
-    if (groupRows) {
-      setGroups(groupRows);
-      setSelectedGroup((prev) =>
-        prev && groupRows.some((g) => g.id === prev.id) ? prev : groupRows[0] || null
-      );
-    }
-  }, [user]);
-
-  const loadGroupDetails = useCallback(async (groupId: string) => {
-    const [{ data: membersData }, { data: expensesData }] = await Promise.all([
-      supabase.from('group_members').select('*').eq('group_id', groupId).order('joined_at'),
-      supabase
-        .from('expenses')
-        .select('*, expense_splits(*)')
-        .eq('group_id', groupId)
-        .order('created_at', { ascending: false }),
-    ]);
-
-    setMembers(membersData || []);
-    setExpenses(expensesData || []);
-  }, []);
-
-  useEffect(() => {
-    if (user) loadGroups();
-  }, [user, loadGroups]);
-
-  useEffect(() => {
-    if (selectedGroup) loadGroupDetails(selectedGroup.id);
-  }, [selectedGroup, loadGroupDetails]);
-
-  const handleCreateGroup = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!user || !newGroupName.trim()) return;
-
-    const { data: createdGroup, error } = await supabase
-      .from('groups')
-      .insert({
-        name: newGroupName.trim(),
-        emoji: newGroupEmoji,
-        default_currency: newGroupCurrency,
-        created_by: user.id,
-      })
+      .insert({ name, emoji, default_currency: currency, created_by: user.id })
       .select()
       .single();
+    if (error || !created) return showError(error?.message ?? 'No se pudo crear el grupo');
 
-    if (!error && createdGroup) {
-      const userName = user.user_metadata?.full_name || user.email?.split('@')[0] || 'Yo';
-      await supabase.from('group_members').insert({
-        group_id: createdGroup.id,
-        user_id: user.id,
-        display_name: userName,
-        email: user.email,
-        is_guest: false,
-      });
+    const userName = user.user_metadata?.full_name || user.email?.split('@')[0] || 'Yo';
+    const { error: memberError } = await supabase.from('group_members').insert({
+      group_id: created.id,
+      user_id: user.id,
+      display_name: userName,
+      email: user.email,
+      is_guest: false,
+    });
+    if (memberError) return showError(memberError.message);
 
-      setNewGroupName('');
-      setShowNewGroup(false);
-      await loadGroups();
-      setSelectedGroup(createdGroup);
-    }
+    await reloadGroups();
+    setSelectedId(created.id);
   };
 
-  const handleJoinByCode = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!user || !inviteCodeInput.trim()) return;
-
-    const { data: targetGroup } = await supabase
+  const handleJoin = async (code: string) => {
+    if (!user) return;
+    // Búsqueda sin distinguir mayúsculas; distingue "no existe" de un error real.
+    const { data: target, error } = await supabase
       .from('groups')
       .select('*')
-      .eq('invite_code', inviteCodeInput.trim().toLowerCase())
-      .single();
+      .ilike('invite_code', code)
+      .maybeSingle();
 
-    if (!targetGroup) {
-      alert('Código no encontrado');
-      return;
-    }
+    if (error) return showError(error.message);
+    if (!target) return showError('Código no encontrado');
 
-    const { data: existing } = await supabase
+    const { data: existing, error: existingError } = await supabase
       .from('group_members')
       .select('id')
-      .eq('group_id', targetGroup.id)
+      .eq('group_id', target.id)
       .eq('user_id', user.id)
       .maybeSingle();
+    if (existingError) return showError(existingError.message);
 
     if (!existing) {
       const userName = user.user_metadata?.full_name || user.email?.split('@')[0] || 'Nuevo miembro';
-      await supabase.from('group_members').insert({
-        group_id: targetGroup.id,
+      const { error: insertError } = await supabase.from('group_members').insert({
+        group_id: target.id,
         user_id: user.id,
         display_name: userName,
         email: user.email,
         is_guest: false,
       });
+      if (insertError) return showError(insertError.message);
     }
 
-    setInviteCodeInput('');
-    await loadGroups();
-    setSelectedGroup(targetGroup);
+    await reloadGroups();
+    setSelectedId(target.id);
   };
 
-  const handleAddGuest = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedGroup || !guestNameInput.trim()) return;
-
-    await supabase.from('group_members').insert({
+  const handleAddGuest = async (name: string) => {
+    if (!selectedGroup) return;
+    const { error } = await supabase.from('group_members').insert({
       group_id: selectedGroup.id,
       user_id: null,
-      display_name: guestNameInput.trim(),
+      display_name: name,
       is_guest: true,
     });
-
-    setGuestNameInput('');
-    loadGroupDetails(selectedGroup.id);
+    if (error) return showError(error.message);
+    await reloadDetails();
   };
 
-  const handleDeleteExpense = async (expenseId: string) => {
-    if (!selectedGroup) return;
-    await supabase.from('expenses').delete().eq('id', expenseId);
-    loadGroupDetails(selectedGroup.id);
+  const handleRemoveGuest = async (member: GroupMember) => {
+    if (!window.confirm(`¿Quitar a ${member.display_name} del grupo?`)) return;
+    const { error } = await supabase.from('group_members').delete().eq('id', member.id);
+    if (error) return showError(error.message);
+    await reloadDetails();
+  };
+
+  const handleDeleteExpense = async (expense: Expense) => {
+    if (!window.confirm(`¿Eliminar el gasto "${expense.title}"? No se puede deshacer.`)) return;
+    const { error } = await supabase.from('expenses').delete().eq('id', expense.id);
+    if (error) return showError(error.message);
+    await reloadDetails();
   };
 
   const copyInviteCode = () => {
     if (!selectedGroup) return;
     navigator.clipboard.writeText(selectedGroup.invite_code);
-    setCopiedCode(true);
-    setTimeout(() => setCopiedCode(false), 2000);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
   };
 
   if (authLoading) {
@@ -211,14 +156,7 @@ export default function HomePage() {
 
   if (!user) return <AuthView />;
 
-  const { balancesByCurrency, settlements, totalsByCurrency } = calculateBalancesAndSettlements(
-    members,
-    expenses
-  );
-  const activeCurrencies = (Object.keys(totalsByCurrency) as Currency[]).filter(
-    (c) => totalsByCurrency[c] > 0
-  );
-  const memberMap = new Map(members.map((m) => [m.id, m]));
+  const errorMessage = flash ?? groupsError ?? detailsError;
 
   return (
     <div className="min-h-screen bg-[#07090E] text-slate-100 pb-20">
@@ -230,7 +168,6 @@ export default function HomePage() {
             </div>
             <span className="font-bold text-lg tracking-tight">Tanda</span>
           </div>
-
           <div className="flex items-center gap-3">
             <span className="hidden sm:inline text-xs text-slate-400">{user.email}</span>
             <button
@@ -244,115 +181,25 @@ export default function HomePage() {
         </div>
       </header>
 
-      <main className="max-w-6xl mx-auto px-4 pt-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <aside className="lg:col-span-4 space-y-4">
-          <div className="p-5 rounded-3xl bg-white/[0.03] border border-white/10">
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-sm font-bold uppercase tracking-wider text-slate-400">
-                Tus Grupos
-              </h2>
-              <button
-                onClick={() => setShowNewGroup(!showNewGroup)}
-                className="px-3 py-1.5 rounded-xl bg-lime-300 text-slate-950 text-xs font-bold flex items-center gap-1 hover:bg-lime-200 transition"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Nuevo
-              </button>
-            </div>
-
-            {showNewGroup && (
-              <form
-                onSubmit={handleCreateGroup}
-                className="mb-4 p-4 rounded-2xl bg-black/40 border border-lime-300/30 space-y-3"
-              >
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={newGroupEmoji}
-                    onChange={(e) => setNewGroupEmoji(e.target.value)}
-                    className="w-12 text-center rounded-xl bg-white/5 border border-white/10 text-lg"
-                    maxLength={2}
-                  />
-                  <input
-                    type="text"
-                    required
-                    placeholder="Ej. Viaje a Rocha, Asado..."
-                    value={newGroupName}
-                    onChange={(e) => setNewGroupName(e.target.value)}
-                    className="flex-1 px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-sm text-white focus:outline-none focus:border-lime-300"
-                  />
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <select
-                    value={newGroupCurrency}
-                    onChange={(e) => setNewGroupCurrency(e.target.value as Currency)}
-                    className="px-3 py-2 rounded-xl bg-[#161B26] border border-white/10 text-xs font-mono text-white"
-                  >
-                    <option value="UYU">UYU ($)</option>
-                    <option value="USD">USD (US$)</option>
-                    <option value="ARS">ARS ($)</option>
-                    <option value="EUR">EUR (€)</option>
-                  </select>
-                  <button
-                    type="submit"
-                    className="px-4 py-2 rounded-xl bg-lime-300 text-slate-950 text-xs font-bold"
-                  >
-                    Crear grupo
-                  </button>
-                </div>
-              </form>
-            )}
-
-            <div className="space-y-2">
-              {groups.length === 0 ? (
-                <p className="text-xs text-slate-500 py-4 text-center">
-                  Todavía no tenés grupos. Creá uno arriba o unite con un código.
-                </p>
-              ) : (
-                groups.map((g) => (
-                  <button
-                    key={g.id}
-                    onClick={() => setSelectedGroup(g)}
-                    className={`w-full p-3.5 rounded-2xl flex items-center justify-between text-left transition border ${
-                      selectedGroup?.id === g.id
-                        ? 'bg-lime-300/10 border-lime-300/40 text-white'
-                        : 'bg-white/[0.02] border-transparent hover:bg-white/[0.05] text-slate-300'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3">
-                      <span className="text-2xl">{g.emoji}</span>
-                      <div>
-                        <div className="font-semibold text-sm">{g.name}</div>
-                        <div className="text-[11px] font-mono text-slate-400">
-                          Base: {g.default_currency}
-                        </div>
-                      </div>
-                    </div>
-                  </button>
-                ))
-              )}
-            </div>
-          </div>
-
-          <form
-            onSubmit={handleJoinByCode}
-            className="p-4 rounded-3xl bg-white/[0.03] border border-white/10 flex gap-2"
-          >
-            <input
-              type="text"
-              placeholder="Código de invitación..."
-              value={inviteCodeInput}
-              onChange={(e) => setInviteCodeInput(e.target.value)}
-              className="flex-1 px-3.5 py-2.5 rounded-2xl bg-black/40 border border-white/10 text-xs font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-lime-300"
-            />
-            <button
-              type="submit"
-              className="px-4 py-2.5 rounded-2xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white transition"
-            >
-              Unirme
+      {errorMessage && (
+        <div className="max-w-6xl mx-auto px-4 pt-4">
+          <div className="p-3 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300 flex items-center justify-between gap-3">
+            <span>{errorMessage}</span>
+            <button onClick={() => setFlash(null)} className="text-rose-300 hover:text-white">
+              <X className="w-3.5 h-3.5" />
             </button>
-          </form>
-        </aside>
+          </div>
+        </div>
+      )}
+
+      <main className="max-w-6xl mx-auto px-4 pt-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <GroupsSidebar
+          groups={groups}
+          selectedId={selectedGroup?.id ?? null}
+          onSelect={setSelectedId}
+          onCreate={handleCreateGroup}
+          onJoin={handleJoin}
+        />
 
         <section className="lg:col-span-8 space-y-6">
           {!selectedGroup ? (
@@ -360,213 +207,31 @@ export default function HomePage() {
               <Sparkles className="w-10 h-10 text-lime-300 mx-auto" />
               <h3 className="text-lg font-bold">Armá tu primer grupo</h3>
               <p className="text-sm text-slate-400 max-w-md mx-auto">
-                Creá un grupo para tus vacaciones, el asado del finde o la cena de hoy y sumá amigos
-                (con cuenta o como invitados sin registro).
+                Creá un grupo para tus vacaciones, el asado del finde o la cena de hoy y sumá amigos (con cuenta o como invitados sin registro).
               </p>
             </div>
           ) : (
             <>
-              <div className="p-6 rounded-3xl bg-gradient-to-br from-white/[0.06] to-white/[0.02] border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div>
-                  <div className="flex items-center gap-3">
-                    <span className="text-3xl">{selectedGroup.emoji}</span>
-                    <h1 className="text-2xl font-bold text-white">{selectedGroup.name}</h1>
-                  </div>
-                  <div className="mt-2 flex items-center gap-2 text-xs text-slate-400">
-                    <span>Código para compartir:</span>
-                    <button
-                      onClick={copyInviteCode}
-                      className="px-2.5 py-1 rounded-lg bg-black/50 border border-white/10 font-mono text-lime-300 flex items-center gap-1.5 hover:border-lime-300/40 transition"
-                    >
-                      {selectedGroup.invite_code}
-                      {copiedCode ? (
-                        <Check className="w-3 h-3 text-emerald-400" />
-                      ) : (
-                        <Copy className="w-3 h-3" />
-                      )}
-                    </button>
-                  </div>
-                </div>
-
-                <button
-                  onClick={() => setShowExpenseModal(true)}
-                  className="px-5 py-3.5 rounded-2xl bg-lime-300 hover:bg-lime-200 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 shadow-[0_0_30px_rgba(190,242,100,0.25)] transition"
-                >
-                  <Plus className="w-4 h-4 stroke-[2.5]" />
-                  Cargar gasto
-                </button>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="p-5 rounded-3xl bg-white/[0.03] border border-white/10 space-y-3">
-                  <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-400">
-                    <Wallet className="w-4 h-4 text-lime-300" />
-                    Total gastado en el grupo
-                  </div>
-                  {activeCurrencies.length === 0 ? (
-                    <p className="text-2xl font-mono font-bold text-slate-500">
-                      {formatMoney(0, selectedGroup.default_currency)}
-                    </p>
-                  ) : (
-                    <div className="space-y-1.5">
-                      {activeCurrencies.map((curr) => (
-                        <div key={curr} className="text-2xl font-mono font-bold text-white">
-                          {formatMoney(totalsByCurrency[curr], curr)}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                <div className="p-5 rounded-3xl bg-emerald-500/[0.05] border border-emerald-400/20 space-y-3">
-                  <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-emerald-300">
-                    <ArrowRightLeft className="w-4 h-4" />
-                    Cómo saldar las cuentas
-                  </div>
-                  {settlements.length === 0 ? (
-                    <p className="text-xs text-slate-400">
-                      ¡Todo al día! Nadie le debe nada a nadie.
-                    </p>
-                  ) : (
-                    <div className="space-y-2">
-                      {settlements.map((s, idx) => (
-                        <div
-                          key={idx}
-                          className="p-2.5 rounded-2xl bg-black/40 border border-white/5 flex items-center justify-between text-xs"
-                        >
-                          <div>
-                            <span className="font-bold text-rose-300">{s.from.display_name}</span>
-                            <span className="text-slate-400"> le paga a </span>
-                            <span className="font-bold text-emerald-300">{s.to.display_name}</span>
-                          </div>
-                          <span className="font-mono font-bold text-white">
-                            {formatMoney(s.amount, s.currency)}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              <div className="p-5 rounded-3xl bg-white/[0.03] border border-white/10 space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-400">
-                    <Users className="w-4 h-4 text-lime-300" />
-                    Participantes ({members.length})
-                  </div>
-
-                  <form onSubmit={handleAddGuest} className="flex gap-2">
-                    <input
-                      type="text"
-                      placeholder="Agregar invitado sin cuenta..."
-                      value={guestNameInput}
-                      onChange={(e) => setGuestNameInput(e.target.value)}
-                      className="px-3 py-1.5 rounded-xl bg-black/40 border border-white/10 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-lime-300"
-                    />
-                    <button
-                      type="submit"
-                      className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-lime-300 flex items-center gap-1 transition"
-                    >
-                      <UserPlus className="w-3.5 h-3.5" />
-                      Sumar
-                    </button>
-                  </form>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
-                  {members.map((m) => (
-                    <div
-                      key={m.id}
-                      className="p-3 rounded-2xl bg-black/30 border border-white/5 flex flex-col justify-between"
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="font-semibold text-sm text-white">{m.display_name}</span>
-                        <span
-                          className={`text-[10px] px-2 py-0.5 rounded-full ${
-                            m.is_guest
-                              ? 'bg-white/10 text-slate-400'
-                              : 'bg-lime-300/15 text-lime-300'
-                          }`}
-                        >
-                          {m.is_guest ? 'Invitado' : 'Cuenta'}
-                        </span>
-                      </div>
-
-                      <div className="mt-2 space-y-0.5">
-                        {activeCurrencies.map((curr) => {
-                          const net = balancesByCurrency[curr][m.id] || 0;
-                          if (Math.abs(net) < 0.01) return null;
-                          return (
-                            <div
-                              key={curr}
-                              className={`text-xs font-mono font-semibold ${
-                                net > 0 ? 'text-emerald-400' : 'text-rose-400'
-                              }`}
-                            >
-                              {net > 0
-                                ? `Le deben ${formatMoney(net, curr)}`
-                                : `Debe ${formatMoney(Math.abs(net), curr)}`}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div className="p-5 rounded-3xl bg-white/[0.03] border border-white/10 space-y-3">
-                <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-400">
-                  <Receipt className="w-4 h-4 text-lime-300" />
-                  Movimientos ({expenses.length})
-                </div>
-
-                {expenses.length === 0 ? (
-                  <p className="text-xs text-slate-500 py-6 text-center">
-                    Aún no cargaron ningún gasto en este grupo.
-                  </p>
-                ) : (
-                  <div className="space-y-2.5">
-                    {expenses.map((exp) => {
-                      const payer = memberMap.get(exp.paid_by_member_id);
-                      return (
-                        <div
-                          key={exp.id}
-                          className="p-4 rounded-2xl bg-black/30 border border-white/5 flex items-center justify-between gap-4 hover:border-white/15 transition"
-                        >
-                          <div>
-                            <div className="font-semibold text-sm text-white">{exp.title}</div>
-                            <div className="text-xs text-slate-400 mt-0.5">
-                              Pagó <span className="text-slate-200 font-medium">{payer?.display_name || 'Alguien'}</span> ·{' '}
-                              <span className="capitalize">
-                                {exp.split_type === 'equal'
-                                  ? 'Partes iguales'
-                                  : exp.split_type === 'exact'
-                                  ? 'Montos exactos'
-                                  : 'Porcentajes'}
-                              </span>
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-3">
-                            <span className="font-mono font-bold text-sm text-lime-300">
-                              {formatMoney(Number(exp.amount), exp.currency)}
-                            </span>
-                            <button
-                              onClick={() => handleDeleteExpense(exp.id)}
-                              className="p-1.5 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 transition"
-                              title="Eliminar gasto"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
+              <GroupHeader
+                group={selectedGroup}
+                copied={copied}
+                onCopy={copyInviteCode}
+                onAddExpense={() => setShowExpenseModal(true)}
+              />
+              <GroupSummary
+                defaultCurrency={selectedGroup.default_currency}
+                totalsByCurrency={accounts.totalsByCurrency}
+                activeCurrencies={activeCurrencies}
+                settlements={accounts.settlements}
+              />
+              <MembersPanel
+                members={members}
+                balancesByCurrency={accounts.balancesByCurrency}
+                activeCurrencies={activeCurrencies}
+                onAddGuest={handleAddGuest}
+                onRemoveGuest={handleRemoveGuest}
+              />
+              <ExpenseList expenses={expenses} members={members} onDelete={handleDeleteExpense} />
             </>
           )}
         </section>
@@ -578,7 +243,7 @@ export default function HomePage() {
           defaultCurrency={selectedGroup.default_currency}
           members={members}
           onClose={() => setShowExpenseModal(false)}
-          onSuccess={() => loadGroupDetails(selectedGroup.id)}
+          onSuccess={() => reloadDetails()}
         />
       )}
     </div>
