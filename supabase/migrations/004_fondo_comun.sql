@@ -94,3 +94,6 @@ $$;
 
 grant execute on function public.create_expense_with_splits(uuid, text, numeric, text, uuid, text, jsonb, boolean)
   to authenticated;
+
+-- Aplicada en producción junto con 004: agrega la tabla a realtime.
+alter publication supabase_realtime add table public.fund_contributions;
