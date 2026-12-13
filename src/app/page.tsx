@@ -8,11 +8,12 @@ import AddExpenseModal from '@/components/AddExpenseModal';
 import GroupsSidebar from '@/components/GroupsSidebar';
 import MembersPanel from '@/components/MembersPanel';
 import ExpenseList from '@/components/ExpenseList';
+import FundPanel from '@/components/FundPanel';
 import { GroupHeader, GroupSummary } from '@/components/GroupSummary';
 import { useUserGroups } from '@/hooks/useUserGroups';
 import { useGroupDetails } from '@/hooks/useGroupDetails';
 import { CURRENCIES, calculateBalancesAndSettlements } from '@/lib/settlement';
-import { Currency, Expense, GroupMember } from '@/types';
+import { Currency, Expense, FundContribution, GroupMember } from '@/types';
 import { LogOut, Sparkles, X } from 'lucide-react';
 
 export default function HomePage() {
@@ -24,7 +25,7 @@ export default function HomePage() {
 
   const { groups, selectedGroup, setSelectedId, reload: reloadGroups, error: groupsError } =
     useUserGroups(user);
-  const { members, expenses, error: detailsError, reload: reloadDetails } = useGroupDetails(
+  const { members, expenses, contributions, error: detailsError, reload: reloadDetails } = useGroupDetails(
     selectedGroup?.id ?? null
   );
 
@@ -48,7 +49,14 @@ export default function HomePage() {
   }, [flash]);
 
   // Los saldos solo se recalculan cuando cambian miembros o gastos.
-  const accounts = useMemo(() => calculateBalancesAndSettlements(members, expenses), [members, expenses]);
+  const accounts = useMemo(
+    () => calculateBalancesAndSettlements(members, expenses, contributions),
+    [members, expenses, contributions]
+  );
+  const fundCurrencies = useMemo(
+    () => CURRENCIES.filter((c) => accounts.fundByCurrency[c].contributed > 0),
+    [accounts.fundByCurrency]
+  );
   const activeCurrencies = useMemo(
     () => CURRENCIES.filter((c) => accounts.totalsByCurrency[c] > 0),
     [accounts.totalsByCurrency]
@@ -105,18 +113,43 @@ export default function HomePage() {
   const handleRemoveGuest = async (member: GroupMember) => {
     // La base borra en cascada gastos y splits que dependan del miembro.
     // Para no perder datos, no permitimos quitarlo si tiene movimientos.
-    const [{ count: paidCount, error: e1 }, { count: splitCount, error: e2 }] = await Promise.all([
+    const [
+      { count: paidCount, error: e1 },
+      { count: splitCount, error: e2 },
+      { count: fundCount, error: e3 },
+    ] = await Promise.all([
       supabase.from('expenses').select('id', { count: 'exact', head: true }).eq('paid_by_member_id', member.id),
       supabase.from('expense_splits').select('id', { count: 'exact', head: true }).eq('member_id', member.id),
+      supabase.from('fund_contributions').select('id', { count: 'exact', head: true }).eq('member_id', member.id),
     ]);
-    if (e1 || e2) return showError((e1 || e2)?.message ?? 'Error al verificar movimientos');
-    if ((paidCount ?? 0) > 0 || (splitCount ?? 0) > 0) {
+    const checkError = e1 || e2 || e3;
+    if (checkError) return showError(checkError.message ?? 'Error al verificar movimientos');
+    if ((paidCount ?? 0) > 0 || (splitCount ?? 0) > 0 || (fundCount ?? 0) > 0) {
       return showError(
-        `No se puede quitar a ${member.display_name} porque tiene gastos cargados. Borrá antes esos gastos.`
+        `No se puede quitar a ${member.display_name} porque tiene gastos o aportes al fondo cargados. Borralos antes.`
       );
     }
     if (!window.confirm(`¿Quitar a ${member.display_name} del grupo?`)) return;
     const { error } = await supabase.from('group_members').delete().eq('id', member.id);
+    if (error) return showError(error.message);
+    await reloadDetails();
+  };
+
+  const handleAddContribution = async (memberId: string, amount: number, currency: Currency) => {
+    if (!selectedGroup) return;
+    const { error } = await supabase.from('fund_contributions').insert({
+      group_id: selectedGroup.id,
+      member_id: memberId,
+      amount,
+      currency,
+    });
+    if (error) return showError(error.message);
+    await reloadDetails();
+  };
+
+  const handleRemoveContribution = async (c: FundContribution) => {
+    if (!window.confirm('¿Quitar este aporte del fondo? Cambian los saldos del grupo.')) return;
+    const { error } = await supabase.from('fund_contributions').delete().eq('id', c.id);
     if (error) return showError(error.message);
     await reloadDetails();
   };
@@ -213,6 +246,14 @@ export default function HomePage() {
                 activeCurrencies={activeCurrencies}
                 settlements={accounts.settlements}
               />
+              <FundPanel
+                members={members}
+                contributions={contributions}
+                fund={accounts.fundByCurrency}
+                defaultCurrency={selectedGroup.default_currency}
+                onAdd={handleAddContribution}
+                onRemove={handleRemoveContribution}
+              />
               <MembersPanel
                 members={members}
                 balancesByCurrency={accounts.balancesByCurrency}
@@ -231,6 +272,7 @@ export default function HomePage() {
           groupId={selectedGroup.id}
           defaultCurrency={selectedGroup.default_currency}
           members={members}
+          fundCurrencies={fundCurrencies}
           onClose={() => setShowExpenseModal(false)}
           onSuccess={() => reloadDetails()}
         />

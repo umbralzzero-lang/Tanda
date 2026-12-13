@@ -11,6 +11,7 @@ interface Props {
   groupId: string;
   defaultCurrency: Currency;
   members: GroupMember[];
+  fundCurrencies: Currency[];
   onClose: () => void;
   onSuccess: () => void;
 }
@@ -19,9 +20,11 @@ export default function AddExpenseModal({
   groupId,
   defaultCurrency,
   members,
+  fundCurrencies,
   onClose,
   onSuccess,
 }: Props) {
+  const [fromFund, setFromFund] = useState(false);
   const [title, setTitle] = useState('');
   const [amount, setAmount] = useState('');
   const [currency, setCurrency] = useState<Currency>(defaultCurrency);
@@ -48,8 +51,13 @@ export default function AddExpenseModal({
     e.preventDefault();
     setError(null);
 
-    if (!title.trim() || numericAmount <= 0 || !paidBy) {
+    if (!title.trim() || numericAmount <= 0 || (!fromFund && !paidBy)) {
       setError('Completá descripción, monto válido y quién pagó.');
+      return;
+    }
+
+    if (fromFund && !fundCurrencies.includes(currency)) {
+      setError(`No hay aportes al fondo común en ${currency}. Registrá un aporte primero.`);
       return;
     }
 
@@ -107,9 +115,10 @@ export default function AddExpenseModal({
         p_title: title.trim(),
         p_amount: numericAmount,
         p_currency: currency,
-        p_paid_by_member_id: paidBy,
+        p_paid_by_member_id: fromFund ? null : paidBy,
         p_split_type: splitType,
         p_splits: splitsPayload,
+        p_paid_from_fund: fromFund,
       });
 
       if (rpcError) throw rpcError;
@@ -178,11 +187,21 @@ export default function AddExpenseModal({
           </div>
 
           <div>
+            <label className="flex items-center gap-2 text-xs text-amber-300 mb-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={fromFund}
+                onChange={(e) => setFromFund(e.target.checked)}
+                className="accent-amber-300"
+              />
+              Pagado desde el fondo común
+            </label>
             <label className="block text-xs text-slate-400 mb-1.5">Pagado por</label>
             <select
               value={paidBy}
+              disabled={fromFund}
               onChange={(e) => setPaidBy(e.target.value)}
-              className="w-full px-4 py-3 rounded-2xl bg-[#161B26] border border-white/10 text-white text-sm focus:outline-none focus:border-lime-300"
+              className="w-full px-4 py-3 rounded-2xl bg-[#161B26] border border-white/10 text-white text-sm focus:outline-none focus:border-lime-300 disabled:opacity-40"
             >
               {members.map((m) => (
                 <option key={m.id} value={m.id}>

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabase';
-import { Expense, GroupMember } from '@/types';
+import { Expense, FundContribution, GroupMember } from '@/types';
 
 /**
  * Carga miembros y gastos de un grupo y se mantiene sincronizado en tiempo real
@@ -11,31 +11,36 @@ import { Expense, GroupMember } from '@/types';
 export function useGroupDetails(groupId: string | null) {
   const [members, setMembers] = useState<GroupMember[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [contributions, setContributions] = useState<FundContribution[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async (id: string) => {
-    const [membersRes, expensesRes] = await Promise.all([
+    const [membersRes, expensesRes, fundRes] = await Promise.all([
       supabase.from('group_members').select('*').eq('group_id', id).order('joined_at'),
       supabase
         .from('expenses')
         .select('*, expense_splits(*)')
         .eq('group_id', id)
         .order('created_at', { ascending: false }),
+      supabase.from('fund_contributions').select('*').eq('group_id', id).order('contributed_at'),
     ]);
 
-    if (membersRes.error || expensesRes.error) {
-      setError((membersRes.error || expensesRes.error)?.message ?? 'Error al cargar el grupo');
+    const failed = membersRes.error || expensesRes.error || fundRes.error;
+    if (failed) {
+      setError(failed.message ?? 'Error al cargar el grupo');
       return;
     }
     setError(null);
     setMembers(membersRes.data || []);
     setExpenses(expensesRes.data || []);
+    setContributions(fundRes.data || []);
   }, []);
 
   useEffect(() => {
     if (!groupId) {
       setMembers([]);
       setExpenses([]);
+      setContributions([]);
       return;
     }
 
@@ -53,6 +58,11 @@ export function useGroupDetails(groupId: string | null) {
         { event: '*', schema: 'public', table: 'group_members', filter: `group_id=eq.${groupId}` },
         () => load(groupId)
       )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'fund_contributions', filter: `group_id=eq.${groupId}` },
+        () => load(groupId)
+      )
       .subscribe();
 
     return () => {
@@ -64,5 +74,5 @@ export function useGroupDetails(groupId: string | null) {
     if (groupId) return load(groupId);
   }, [groupId, load]);
 
-  return { members, expenses, error, setError, reload };
+  return { members, expenses, contributions, error, setError, reload };
 }
