@@ -242,6 +242,19 @@ export default function HomePage() {
     await reloadDetails();
   };
 
+  const handleDeleteGroup = async () => {
+    if (!selectedGroup) return;
+    if (
+      !window.confirm(
+        `¿Eliminar el grupo "${selectedGroup.name}"? Se borran todos sus gastos, pagos y aportes. No se puede deshacer.`
+      )
+    )
+      return;
+    const { error } = await supabase.from('groups').delete().eq('id', selectedGroup.id);
+    if (error) return showError(error.message);
+    await reloadGroups();
+  };
+
   const copyInviteCode = () => {
     if (!selectedGroup) return;
     navigator.clipboard.writeText(selectedGroup.invite_code);
@@ -339,6 +352,8 @@ export default function HomePage() {
                 copied={copied}
                 onCopy={copyInviteCode}
                 onAddExpense={() => setShowExpenseModal(true)}
+                canDelete={selectedGroup.created_by === user.id}
+                onDelete={handleDeleteGroup}
               />
               <GroupSummary
                 defaultCurrency={selectedGroup.default_currency}

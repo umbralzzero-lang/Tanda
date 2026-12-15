@@ -11,9 +11,11 @@ interface HeaderProps {
   copied: boolean;
   onCopy: () => void;
   onAddExpense: () => void;
+  canDelete: boolean;
+  onDelete: () => void;
 }
 
-export function GroupHeader({ group, copied, onCopy, onAddExpense }: HeaderProps) {
+export function GroupHeader({ group, copied, onCopy, onAddExpense, canDelete, onDelete }: HeaderProps) {
   return (
     <div className="p-6 rounded-3xl bg-gradient-to-br from-white/[0.06] to-white/[0.02] border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
       <div>
@@ -32,13 +34,23 @@ export function GroupHeader({ group, copied, onCopy, onAddExpense }: HeaderProps
           </button>
         </div>
       </div>
-      <button
-        onClick={onAddExpense}
-        className="px-5 py-3.5 rounded-2xl bg-lime-300 hover:bg-lime-200 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 shadow-[0_0_30px_rgba(190,242,100,0.25)] transition"
-      >
-        <Plus className="w-4 h-4 stroke-[2.5]" />
-        Cargar gasto
-      </button>
+      <div className="flex items-center gap-2">
+        {canDelete && (
+          <button
+            onClick={onDelete}
+            className="px-4 py-3.5 rounded-2xl border border-rose-500/30 text-rose-300 text-xs font-semibold hover:bg-rose-500/10 transition"
+          >
+            Eliminar grupo
+          </button>
+        )}
+        <button
+          onClick={onAddExpense}
+          className="px-5 py-3.5 rounded-2xl bg-lime-300 hover:bg-lime-200 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 shadow-[0_0_30px_rgba(190,242,100,0.25)] transition"
+        >
+          <Plus className="w-4 h-4 stroke-[2.5]" />
+          Cargar gasto
+        </button>
+      </div>
     </div>
   );
 }
