@@ -57,7 +57,7 @@ export function useGroupDetails(groupId: string | null) {
     load(groupId);
 
     const channel = supabase.channel(`group-${groupId}`);
-    ['expenses', 'group_members', 'fund_contributions', 'payments'].forEach((table) => {
+    ['expenses', 'group_members', 'fund_contributions', 'payments', 'recurring_expenses'].forEach((table) => {
       channel.on(
         'postgres_changes',
         { event: '*', schema: 'public', table, filter: `group_id=eq.${groupId}` },
